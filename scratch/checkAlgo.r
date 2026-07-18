@@ -1,4 +1,4 @@
-# One-to-one matching version (simulation).
+# One-to-one record linkage on simulated data: build files A and B, match with MCMC, compare to truth.
 #
 # File A (FDI): smaller survey file — records to link; names get typo noise; employment by group.
 # File B (QCEW): larger employer universe — candidate matches (rows 1:allRecB) plus an extra
