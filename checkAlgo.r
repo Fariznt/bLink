@@ -131,7 +131,7 @@ for(i in 2:numMCMC)
   for(j in 1:MhSteps)  
   {
 
-    propPerB = currPermB  # copy current state; modify the copy to form a proposal
+    propPerB = currPermB  # copy current state; modify the copy to form a proposal5
     propPerA = currPermA
     
     # Draw two distinct B-row indices to swap their current A-row owners
@@ -295,3 +295,135 @@ check=data.frame(check)
 betaRegC = stan_betareg(check~1,data = check, link = "logit", chains = 1, iter = 1000,
                         prior_intercept = prior_int, prior_phi = prior_phi)
 summary(betaRegC)
+
+# ---------------------------------------------------------------------------
+# ADDED: match evaluation summaries + persist run artifacts under
+# checkAlgo_runs/run_NNN/ (no change to the original objects/plots above).
+# ---------------------------------------------------------------------------
+postCols = (numMCMC / 2):numMCMC
+matchCorrect = (bestMatch == whichInA)
+matchAccuracy = mean(matchCorrect)
+postProbTrue = sapply(1:allRecA, function(i) mean(permutA[i, postCols] == whichInA[i]))
+trueNameRank = sapply(1:allRecA, function(i) {
+  sims = distMatrix[i, 1:allRecB]
+  rank(-sims, ties.method = "min")[whichInA[i]]
+})
+simBest = distMatrix[cbind(1:allRecA, bestMatch)]
+simTrue = distMatrix[cbind(1:allRecA, whichInA)]
+
+summaryStats = list(
+  nA = allRecA,
+  nB = allRecB,
+  numKnown = numKnown,
+  numMCMC = numMCMC,
+  MhSteps = MhSteps,
+  burnInDiscarded = numMCMC / 2 - 1,
+  matchAccuracy = matchAccuracy,
+  nCorrect = sum(matchCorrect),
+  meanPostProbTrue = mean(postProbTrue),
+  medianPostProbTrue = median(postProbTrue),
+  meanTrueNameRank = mean(trueNameRank),
+  medianTrueNameRank = median(trueNameRank),
+  meanSimBestMatch = mean(simBest),
+  meanSimTrueMatch = mean(simTrue),
+  perRow = data.frame(
+    aIndex = 1:allRecA,
+    trueB = whichInA,
+    bestMatch = bestMatch,
+    correct = matchCorrect,
+    postProbTrue = postProbTrue,
+    trueNameRank = trueNameRank,
+    simBestMatch = simBest,
+    simTrueMatch = simTrue
+  )
+)
+cat("\n=== Match evaluation (added) ===\n")
+cat(sprintf("Mode match accuracy: %d / %d (%.1f%%)\n",
+            summaryStats$nCorrect, allRecA, 100 * matchAccuracy))
+cat(sprintf("Mean posterior P(true match): %.3f\n", summaryStats$meanPostProbTrue))
+cat(sprintf("Median name-similarity rank of true B (1=best): %.1f\n",
+            summaryStats$medianTrueNameRank))
+cat(sprintf("Mean name similarity: bestMatch=%.3f, true=%.3f\n",
+            summaryStats$meanSimBestMatch, summaryStats$meanSimTrueMatch))
+print(summaryStats$perRow)
+
+runsRoot = "checkAlgo_runs"
+if (!dir.exists(runsRoot)) {
+  dir.create(runsRoot)
+}
+existingRuns = list.dirs(runsRoot, full.names = FALSE, recursive = FALSE)
+runNums = suppressWarnings(as.integer(sub("^run_", "", existingRuns)))
+runNums = runNums[!is.na(runNums)]
+nextRun = if (length(runNums) == 0) 1L else max(runNums) + 1L
+runDir = file.path(runsRoot, sprintf("run_%03d", nextRun))
+dir.create(runDir)
+
+# check currently holds the true-match similarities from the last betaRegC block above
+checkTrue = check$check
+checkKnown = distMatrix[cbind((allRecA + 1):(allRecA + numKnown),
+                              (allRecB + 1):(allRecB + numKnown))]
+
+rawData = list(
+  config = list(
+    allRecA = allRecA,
+    allRecB = allRecB,
+    numKnown = numKnown,
+    numMCMC = numMCMC,
+    MhSteps = MhSteps,
+    lmuStart = lmu[1],
+    lsigStart = lsig[1]
+  ),
+  FileA = FileA,
+  FileB = FileB,
+  whichInA = whichInA,
+  sameGroup = sameGroup,
+  numEmp = numEmp,
+  distMatrix = distMatrix,
+  permutA = permutA,
+  permutB = permutB,
+  lmu = lmu,
+  lsig = lsig,
+  sigma = sigma,
+  postCols = postCols,
+  bestMatch = bestMatch,
+  simBest = simBest,
+  simTrue = simTrue,
+  checkKnown = checkKnown,
+  checkTrue = checkTrue,
+  prior_int = prior_int,
+  prior_phi = prior_phi
+)
+
+saveRDS(rawData, file.path(runDir, "raw.rds"))
+saveRDS(summaryStats, file.path(runDir, "summary.rds"))
+
+png(file.path(runDir, "density_best_vs_true.png"), width = 800, height = 600)
+plot(density(distMatrix[cbind(1:40, bestMatch)]),
+     main = sprintf("run_%03d: name similarity (black=bestMatch, red=true)", nextRun))
+lines(density(distMatrix[cbind(1:40, whichInA)]), col = "red")
+dev.off()
+
+summaryLines = c(
+  sprintf("run: %03d", nextRun),
+  sprintf("allRecA=%d allRecB=%d numKnown=%d numMCMC=%d MhSteps=%d",
+          allRecA, allRecB, numKnown, numMCMC, MhSteps),
+  sprintf("mode_match_accuracy: %d / %d (%.4f)",
+          summaryStats$nCorrect, allRecA, matchAccuracy),
+  sprintf("mean_post_prob_true: %.4f", summaryStats$meanPostProbTrue),
+  sprintf("median_post_prob_true: %.4f", summaryStats$medianPostProbTrue),
+  sprintf("mean_true_name_rank: %.2f", summaryStats$meanTrueNameRank),
+  sprintf("median_true_name_rank: %.1f", summaryStats$medianTrueNameRank),
+  sprintf("mean_sim_bestMatch: %.4f", summaryStats$meanSimBestMatch),
+  sprintf("mean_sim_true: %.4f", summaryStats$meanSimTrueMatch),
+  "",
+  "per-row:",
+  capture.output(print(summaryStats$perRow, row.names = FALSE))
+)
+writeLines(summaryLines, file.path(runDir, "summary.txt"))
+write.csv(summaryStats$perRow, file.path(runDir, "per_row.csv"), row.names = FALSE)
+
+cat(sprintf("\nSaved run artifacts to %s\n", runDir))
+cat("  raw.rds          — full inputs/chains for post-hoc stats without re-running MCMC\n")
+cat("  summary.rds/txt  — match evaluation summaries\n")
+cat("  per_row.csv      — per-establishment accuracy table\n")
+cat("  density_best_vs_true.png\n")
