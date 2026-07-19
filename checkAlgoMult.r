@@ -1,14 +1,12 @@
 rm(list = ls())
-.libPaths("C:/rlib")
-library(Rcpp)
 library(stringdist)
 library(levitate)
 library(rstanarm)
 library(betareg)
 
 #reading the file
-namesFile = read.csv("C:\\Brown\\Research\\BLS Fellowship\\Code\\Gov Orgs ONS.csv",header=TRUE)
-namesFile$Institutions = stringr::str_conv(namesFile$Institutions, "UTF-8")
+namesFile = read.csv("Gov Orgs ONS.csv", header = TRUE)
+#number of records in file A
 #number of records in file A
 allRecA = 40
 #number of records in B
@@ -39,7 +37,7 @@ for(i in 1:(allRecA+numKnown))
   newName = FileA[i,1]
   whichChange = rbinom(1,1,0.8)
   
-  if(whichChange==0)
+  if(whichChange==1)
   {
     whichToDo = sample(1:3,nchar(newName),prob=c(0.9,0.05,0.05),replace=TRUE)
     for(j in which(whichToDo==2))
@@ -47,7 +45,7 @@ for(i in 1:(allRecA+numKnown))
       substr(newName, j, j) = sample(letters,1,replace=TRUE)
     }
     
-    for(j in sort(which(whichToDo==3),decreasing=FALSE))
+    for(j in sort(which(whichToDo==3),decreasing=TRUE))
     {
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
@@ -59,7 +57,7 @@ for(i in 1:(allRecA+numKnown))
       substr(newName, j, j) = sample(letters,1,replace=TRUE)
     }
     
-    for(j in sort(which(whichToDo==3),decreasing=FALSE))
+    for(j in sort(which(whichToDo==3),decreasing=TRUE))
     {
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
@@ -92,7 +90,7 @@ for(jj in 2:51)
     numZeros = sum(1-isEmpN0)
     numGZero = sum(isEmpN0)
     isEmpN0E[which(isEmpN0==0)] = rbinom(numZeros, 1, 0.05)
-    isEmpN0E[which(isEmpN0==10)] = rbinom(numGZero, 1, 0.98)
+    isEmpN0E[which(isEmpN0==1)] = rbinom(numGZero, 1, 0.98)
     
     whichMix = rbinom((allRecA+numKnown)/2,1, 0.9)
     usedGrpNum = as.numeric(names(totalNumEmp))
@@ -137,34 +135,36 @@ empInStateLinked = function(entNum, matEmpZero, matEmpNZero, groupIndex, permutU
 {
   entVal = which(groupIndex == entNum)
   indexEmp = permutUse[entVal]
-  zeroEmpEstB = matEmpZero[indexEmp,]
-  nzeroEmpEstB = matEmpNZero[indexEmp,]
+  indexEmp = indexEmp[!is.na(indexEmp)]
+  if(length(indexEmp) == 0) {
+    return(c(rep(0, 50), rep(0, 50)))
+  }
+  nzeroEmpEstB = matEmpNZero[indexEmp, , drop = FALSE]
   
-  overallEmpZeroE = as.numeric(apply(zeroEmpEstB,2, OrOnVec))
-  overallEmpNZeroE = as.numeric(apply(nzeroEmpEstB,2, OrOnVec))
+  overallEmpNZeroE = as.numeric(apply(nzeroEmpEstB, 2, OrOnVec))
+  overallEmpZeroE = 1 - overallEmpNZeroE
   
- 
-  return(c(overallEmpZeroE,overallEmpNZeroE))
+  return(c(overallEmpZeroE, overallEmpNZeroE))
 }
 
 #number of MCMC iteratrion
 numMCMC = 4000
 MhSteps = 300
 
-#starting from random permuation
-#permutStart = c(sample(1:allRecB, allRecB, replace=FALSE),(allRecB+1):(allRecB+numKnown))
-permutStart = c(whicInA,(allRecB+1):(allRecB+numKnown))
+# starting from random unknown matches; known links stay fixed at planted B indices
+permutStart = c(sample(1:allRecB, allRecA, replace = FALSE),
+                (allRecB + 1):(allRecB + numKnown))
 
 #saving the permutation in as A to B or B to A
 permutA = matrix(NA, allRecA+numKnown, numMCMC)
 permutB = matrix(NA, allRecB+numKnown, numMCMC)
 
-#This is for starting from truth#################################
 permutA[,1] = permutStart
 permutB[permutStart,1] = c(1:(allRecA+numKnown))
-##################################
-#permutA[,1] = order(permutStart)[1:(allRecA+numKnown)]
-#permutB[,1] = permutStart
+# truth start (for debugging only):
+# permutStart = c(whicInA,(allRecB+1):(allRecB+numKnown))
+# permutA[,1] = permutStart
+# permutB[permutStart,1] = c(1:(allRecA+numKnown))
   
 #vectors for parmaters estimates names
 lmu = rep(1, numMCMC+1)
@@ -177,8 +177,9 @@ muTotEmp = rep(1, numMCMC+1)
 sigTotEmp = rep(1, numMCMC+1)
 
 #vectors for parmaters estimates state specific employment
-pProbMatEmpZero = matrix(0, numMCMC+1, 50)
-pProbMatEmpNZero = matrix(0, numMCMC+1, 50)
+# start away from 0 so dbinom(..., p=0) does not make agreement impossible
+pProbMatEmpZero = matrix(0.7, numMCMC+1, 50)
+pProbMatEmpNZero = matrix(0.7, numMCMC+1, 50)
 
 #starting values
 distVec = distMatrix[cbind((allRecA+1):(allRecA+numKnown),(allRecB+1):(allRecB+numKnown))]
@@ -203,7 +204,7 @@ probE[1] = rbeta(1,1+sum(distVec2),1+sum(1-distVec2))
 
 #lmu[1] = mean((distMatrix[cbind(permutStart[which(permutStart <= allRecA)],which(permutStart <= allRecA))]))
 
-numEmpLink = tapply(FileB$numEmp[permutA[,1]], sameGroup, sum)
+numEmpLink = tapply(FileB$numEmpTot[permutA[,1]], sameGroup, sum)
 totalNumEmp = tapply(FileA$numEmpTot, sameGroup, unique)
 sigma = sd(totalNumEmp-numEmpLink)
 
@@ -222,9 +223,9 @@ m_0 = 0
 s2_0 = 100
 
 #function to sample beta for each state
-sampBetaForState = function(vecAgree,alpa0,beta0)
+sampBetaForState = function(vecAgree, alpha0, beta0)
 {
-  return(rbeta(1,alpha0+sum(vecAgree),beta0+sum(vecAgree)))
+  return(rbeta(1, alpha0 + sum(vecAgree), beta0 + sum(1 - vecAgree)))
 }
 
 #start sampling
@@ -236,54 +237,63 @@ for(i in 2:numMCMC)
   #performing quick MH steps could be updated to sample from multinomials using Gibbs  
   #performing sampling from multinomials using Gibbs 
   
+  # carry forward known (fixed) links; unknown rows updated below
+  permutA[, i] = currPermA
+  permutB[, i] = currPermB
+
   for(j in 1:allRecA) 
   {
-    
-    recBuse = (1:allRecB)[-currPermA[-j]]
+    # B candidates not currently matched to another A row
+    occupied = currPermA[-j]
+    occupied = occupied[!is.na(occupied)]
+    recBuse = (1:allRecB)[!(1:allRecB %in% occupied)]
 
+    # name + exact-match + enterprise total employment
     distVal = dbeta(distMatrix[j,recBuse], lmu[i-1]*lsig[i-1], (1-lmu[i-1])*lsig[i-1], log = TRUE)
-    distVal2 = dbinom(EqualMat[j,recBuse], 1, probE[i-1],log = TRUE)
-    #employmentTotal
-    empEnterprise = sameGroup[j] #find which are linked within the enterprise
-    estInEnterprise = which(sameGroup == empEnterprise)
-    estInEnterprise = estInEnterprise[-which(estInEnterprise==j)]
-    indexEmp = currPermA[estInEnterprise] #find the links for the other in the enterprise
-    totEmpNoCurr = sum(FileB$numEmpTot[indexEmp]) #calculate total employment for links
-    totEmpLink = totEmpNoCurr + FileB$numEmpTot[recBuse] #sum with current
-    numEmpUse = log(FileA$numEmpTot[j]) - log(totEmpLink)
-    denseTotEmp = dnorm(numEmpUse, muTotEmp[i-1], sigTotEmpc[i-1],log=TRUE)
-    
-    #now with individuals state 0/1
-    zeroEmpEstB = FileBIsZero[indexEmp,]
-    nzeroEmpEstB = FileBIsNZero[indexEmp,]
-    
-    overallEmpZeroE = as.numeric(apply(zeroEmpEstB,2, OrOnVec))
-    overallEmpNZeroE = as.numeric(apply(nzeroEmpEstB,2, OrOnVec))
-    
-    #proposed
-    zeroEmpEstBProp = FileBIsZero[recBuse,]
-    nzeroEmpEstBProp = FileBIsNZero[recBuse,]
-    
-    overallEmpZeroP = as.numeric(apply(zeroEmpEstBProp,1,"|",overallEmpZeroE))
-    overallEmpNZeroP = as.numeric(apply(nzeroEmpEstBProp,1,"|",overallEmpNZeroE))
-    
-    compEmpZeroP = as.numeric(apply(overallEmpZeroP,1,"==",FileAIsZero[j]))
-    compEmpNZeroP = as.numeric(apply(overallEmpNZeroP,1,"==",FileAIsNZero[j]))
-    
-    likePerStateZero = t(dbinom(t(compEmpZeroP),size =1,p=pProbMatEmpZero, log=TRUE))
-    likePerStateNZero = t(dbinom(t(compEmpNZeroP),size =1,p=pProbMatEmpNZero, log=TRUE))
-    denseEmpZero = apply(likePerStateZero,1,sum)
-    denseNEmpZero = apply(likePerStateNZero,1,sum)
-    
-    distVal = distVal+distVal2 + denseTotEmp + denseEmpZero + denseNEmpZero
+    distVal2 = dbinom(EqualMat[j,recBuse], 1, probE[i-1], log = TRUE)
+    estInEnterprise = which(sameGroup == sameGroup[j])
+    estInEnterprise = estInEnterprise[estInEnterprise != j]
+    indexEmp = currPermA[estInEnterprise]
+    indexEmp = indexEmp[!is.na(indexEmp)]
+    totEmpLink = sum(FileB$numEmpTot[indexEmp]) + FileB$numEmpTot[recBuse]
+    aEnt = totalEmpA[as.character(sameGroup[j])]
+    numEmpUse = log(aEnt) - log(pmax(totEmpLink, 1e-8))
+    denseTotEmp = dnorm(numEmpUse, muTotEmp[i-1], sigTotEmp[i-1], log = TRUE)
+    distVal = distVal + distVal2 + denseTotEmp
+    if (length(indexEmp) == 0) {
+      overallEmpNZeroE = rep(0, 50)
+    } else {
+      overallEmpNZeroE = as.numeric(apply(FileBIsNZero[indexEmp, , drop = FALSE], 2, OrOnVec))
+    }
+    nzeroEmpEstBProp = FileBIsNZero[recBuse, , drop = FALSE]
+    overallEmpNZeroP = sweep(nzeroEmpEstBProp, 2, overallEmpNZeroE, pmax)
+    overallEmpZeroP = 1 - overallEmpNZeroP
+    aZero = as.numeric(FileAIsZero[j, ])
+    aNZero = as.numeric(FileAIsNZero[j, ])
+    compEmpZeroP = sweep(overallEmpZeroP, 2, aZero, "==")
+    compEmpNZeroP = sweep(overallEmpNZeroP, 2, aNZero, "==")
+    likePerStateZero = matrix(
+      dbinom(as.vector(compEmpZeroP + 0), size = 1,
+             p = pProbMatEmpZero[i - 1, col(compEmpZeroP)], log = TRUE),
+      nrow = nrow(compEmpZeroP))
+    likePerStateNZero = matrix(
+      dbinom(as.vector(compEmpNZeroP + 0), size = 1,
+             p = pProbMatEmpNZero[i - 1, col(compEmpNZeroP)], log = TRUE),
+      nrow = nrow(compEmpNZeroP))
+    denseEmpZero = rowSums(likePerStateZero)
+    denseNEmpZero = rowSums(likePerStateNZero)
+    distVal = distVal + denseEmpZero + denseNEmpZero
     maxVal = max(distVal)
     
-    
-    
-    
-    permutA[j,i] = sample(recBuse,1,replace = FALSE,prob=exp(distVal-maxVal))
-    
-    permutB[permutA[j,i],i] = j
+    newB = sample(recBuse,1,replace = FALSE,prob=exp(distVal-maxVal))
+    oldB = currPermA[j]
+    if(!is.na(oldB)) {
+      currPermB[oldB] = NA
+    }
+    currPermA[j] = newB
+    currPermB[newB] = j
+    permutA[j,i] = newB
+    permutB[newB,i] = j
     
     #upper = dnorm(log(distMatrix[propPerB[samp2[2]],samp2[2]]), lmu[i-1], lsig[i-1], log = TRUE) +
     
@@ -361,12 +371,10 @@ for(i in 2:numMCMC)
     
   }
   
-  distVec = distMatrix[cbind(1:(allRecA+numKnownB),c(permutA[,i], (allRecB+1):(allRecB+numKnownB)))]
-  
+  # permutA already includes known-link rows; do not append them again
+  distVec = distMatrix[cbind(1:(allRecA+numKnown), permutA[,i])]
   distVec = data.frame(distVec)
-  
-  distVec2 = EqualMat[cbind(1:(allRecA+numKnownB),c(permutA[,i], (allRecB+1):(allRecB+numKnownB)))]
-  
+  distVec2 = EqualMat[cbind(1:(allRecA+numKnown), permutA[,i])]
   distVec2 = data.frame(distVec2)
   #prior_int = normal(location = 1.3, scale = 0.5)
   
@@ -387,11 +395,13 @@ for(i in 2:numMCMC)
   probE[i] = rbeta(1,1+sum(distVec2),1+sum(1-distVec2))
   
   
-  totEmpLinkedB = tapply(unique(sameGroup), sumTotalLinked, FileB$numEmpTot, sameGroup, permutA[,i])
-  mTotalDiff = mean(log(totalEmpA) - log(totEmpLinkedB))
-  vTotalDiff = var(log(totalEmpA) - log(totEmpLinkedB))
+  groupIds = sort(unique(sameGroup))
+  totEmpLinkedB = sapply(groupIds, sumTotalLinked, FileB$numEmpTot, sameGroup, permutA[,i])
+  totalEmpAUse = totalEmpA[as.character(groupIds)]
+  mTotalDiff = mean(log(totalEmpAUse) - log(totEmpLinkedB))
+  vTotalDiff = var(log(totalEmpAUse) - log(totEmpLinkedB))
   
-  nTotEmp = length(totalEmpA)
+  nTotEmp = length(groupIds)
   n_n = n_0 + nTotEmp
   m_n = (nTotEmp*mTotalDiff + n_0*m_0)/n_n
   v_n = v_0 + nTotEmp
@@ -401,12 +411,12 @@ for(i in 2:numMCMC)
   muTotEmp[i] = rnorm(1, mean=m_n, sd=sigTotEmp[i]/(sqrt(n_n)))
   
   
-  empLinkedInState = tapply(unique(sameGroup), empInStateLinked, 
-                         FileBIsZero, FileBIsNZero, sameGroup, permutA[,i])
+  empLinkedInState = sapply(unique(sameGroup), empInStateLinked,
+                            FileBIsZero, FileBIsNZero, sameGroup, permutA[,i])
+  # sapply returns 100 x nGroups; align with empInStateAll (nGroups x 100)
+  totMatrix = t(empLinkedInState) == empInStateAll
   
-  totMatrix = as.numeric(empLinkedInState == empInStateAll)
-  
-  betaEmpPerState = apply(totMatrix,2,sampBetaForState, alpha0=0.7,beta0=0.3)
+  betaEmpPerState = apply(totMatrix, 2, sampBetaForState, alpha0 = 0.7, beta0 = 0.3)
   pProbMatEmpZero[i,] = betaEmpPerState[1:50]
   pProbMatEmpNZero[i,] = betaEmpPerState[51:100]
   
@@ -447,7 +457,6 @@ for(i in 2:numMCMC)
 
 
 
-bestMatch = apply(permutA[,(numMCMC/2):numMCMC],1,Mode)
 Mode <- function(x) {
   ux <- unique(x)
   ux[which.max(tabulate(match(x, ux)))]
@@ -459,11 +468,11 @@ bestMatch = apply(permutA[,(numMCMC/2):numMCMC],1,Mode)
 whicInA
 bestMatch
 
-#comparing the distance matrices
-plot(density( distMatrix[cbind(1:40,bestMatch)]))
-lines(density( distMatrix[cbind(1:40,whicInA)]),col="red")
+#comparing the distance matrices (unknown rows only)
+plot(density( distMatrix[cbind(1:allRecA,bestMatch[1:allRecA])]))
+lines(density( distMatrix[cbind(1:allRecA,whicInA)]),col="red")
 
-distMatrix[cbind(1:allRecA,bestMatch)]
+distMatrix[cbind(1:allRecA,bestMatch[1:allRecA])]
 distMatrix[cbind(1:allRecA,whicInA)]
 
 #comparing estimates
@@ -478,3 +487,156 @@ check=data.frame(check)
 betaRegC = stan_betareg(check~1,data = check, link = "logit", chains = 1, iter = 1000,
                         prior_intercept = prior_int, prior_phi = prior_phi)
 summary(betaRegC)
+
+# ---------------------------------------------------------------------------
+# ADDED: match evaluation summaries + persist run artifacts under
+# checkAlgoMult_runs/run_NNN/ (no change to the original objects/plots above).
+# ---------------------------------------------------------------------------
+Mode <- function(x) {
+  ux <- unique(x)
+  ux[which.max(tabulate(match(x, ux)))]
+}
+bestMatch = bestMatch[1:allRecA]
+
+postCols = (numMCMC / 2):numMCMC
+matchCorrect = (bestMatch == whicInA)
+matchAccuracy = mean(matchCorrect)
+postProbTrue = sapply(1:allRecA, function(i) mean(permutA[i, postCols] == whicInA[i]))
+trueNameRank = sapply(1:allRecA, function(i) {
+  sims = distMatrix[i, 1:allRecB]
+  rank(-sims, ties.method = "min")[whicInA[i]]
+})
+simBest = distMatrix[cbind(1:allRecA, bestMatch)]
+simTrue = distMatrix[cbind(1:allRecA, whicInA)]
+
+summaryStats = list(
+  nA = allRecA,
+  nB = allRecB,
+  numKnown = numKnown,
+  numMCMC = numMCMC,
+  MhSteps = MhSteps,
+  burnInDiscarded = numMCMC / 2 - 1,
+  matchAccuracy = matchAccuracy,
+  nCorrect = sum(matchCorrect),
+  meanPostProbTrue = mean(postProbTrue),
+  medianPostProbTrue = median(postProbTrue),
+  meanTrueNameRank = mean(trueNameRank),
+  medianTrueNameRank = median(trueNameRank),
+  meanSimBestMatch = mean(simBest),
+  meanSimTrueMatch = mean(simTrue),
+  perRow = data.frame(
+    aIndex = 1:allRecA,
+    trueB = whicInA,
+    bestMatch = bestMatch,
+    correct = matchCorrect,
+    postProbTrue = postProbTrue,
+    trueNameRank = trueNameRank,
+    simBestMatch = simBest,
+    simTrueMatch = simTrue
+  )
+)
+cat("\n=== Match evaluation (added) ===\n")
+cat(sprintf("Mode match accuracy: %d / %d (%.1f%%)\n",
+            summaryStats$nCorrect, allRecA, 100 * matchAccuracy))
+cat(sprintf("Mean posterior P(true match): %.3f\n", summaryStats$meanPostProbTrue))
+cat(sprintf("Median name-similarity rank of true B (1=best): %.1f\n",
+            summaryStats$medianTrueNameRank))
+cat(sprintf("Mean name similarity: bestMatch=%.3f, true=%.3f\n",
+            summaryStats$meanSimBestMatch, summaryStats$meanSimTrueMatch))
+print(summaryStats$perRow)
+
+runsRoot = "checkAlgoMult_runs"
+if (!dir.exists(runsRoot)) {
+  dir.create(runsRoot)
+}
+existingRuns = list.dirs(runsRoot, full.names = FALSE, recursive = FALSE)
+runNums = suppressWarnings(as.integer(sub("^run_", "", existingRuns)))
+runNums = runNums[!is.na(runNums)]
+nextRun = if (length(runNums) == 0) 1L else max(runNums) + 1L
+runDir = file.path(runsRoot, sprintf("run_%03d", nextRun))
+dir.create(runDir)
+
+checkTrue = check$check
+checkKnown = distMatrix[cbind((allRecA + 1):(allRecA + numKnown),
+                              (allRecB + 1):(allRecB + numKnown))]
+
+rawData = list(
+  config = list(
+    allRecA = allRecA,
+    allRecB = allRecB,
+    numKnown = numKnown,
+    numMCMC = numMCMC,
+    MhSteps = MhSteps,
+    lmuStart = lmu[1],
+    lsigStart = lsig[1],
+    probEStart = probE[1],
+    muTotEmpStart = muTotEmp[1],
+    sigTotEmpStart = sigTotEmp[1]
+  ),
+  FileA = FileA,
+  FileB = FileB,
+  whicInA = whicInA,
+  sameGroup = sameGroup,
+  numEmpTot = numEmpTot,
+  distMatrix = distMatrix,
+  EqualMat = EqualMat,
+  permutA = permutA,
+  permutB = permutB,
+  lmu = lmu,
+  lsig = lsig,
+  sigma = sigma,
+  probE = probE,
+  muTotEmp = muTotEmp,
+  sigTotEmp = sigTotEmp,
+  pProbMatEmpZero = pProbMatEmpZero,
+  pProbMatEmpNZero = pProbMatEmpNZero,
+  postCols = postCols,
+  bestMatch = bestMatch,
+  simBest = simBest,
+  simTrue = simTrue,
+  checkKnown = checkKnown,
+  checkTrue = checkTrue,
+  prior_int = prior_int,
+  prior_phi = prior_phi
+)
+
+saveRDS(rawData, file.path(runDir, "raw.rds"))
+saveRDS(summaryStats, file.path(runDir, "summary.rds"))
+
+densityTitle = sprintf("checkAlgoMult run_%03d: name similarity (black=bestMatch, red=true)",
+                       nextRun)
+png(file.path(runDir, "density_best_vs_true.png"), width = 800, height = 600)
+plot(density(simBest), main = densityTitle)
+lines(density(simTrue), col = "red")
+dev.off()
+
+png("checkAlgoMultResults.png", width = 800, height = 600)
+plot(density(simBest), main = densityTitle)
+lines(density(simTrue), col = "red")
+dev.off()
+
+summaryLines = c(
+  sprintf("run: %03d", nextRun),
+  sprintf("allRecA=%d allRecB=%d numKnown=%d numMCMC=%d MhSteps=%d",
+          allRecA, allRecB, numKnown, numMCMC, MhSteps),
+  sprintf("mode_match_accuracy: %d / %d (%.4f)",
+          summaryStats$nCorrect, allRecA, matchAccuracy),
+  sprintf("mean_post_prob_true: %.4f", summaryStats$meanPostProbTrue),
+  sprintf("median_post_prob_true: %.4f", summaryStats$medianPostProbTrue),
+  sprintf("mean_true_name_rank: %.2f", summaryStats$meanTrueNameRank),
+  sprintf("median_true_name_rank: %.1f", summaryStats$medianTrueNameRank),
+  sprintf("mean_sim_bestMatch: %.4f", summaryStats$meanSimBestMatch),
+  sprintf("mean_sim_true: %.4f", summaryStats$meanSimTrueMatch),
+  "",
+  "per-row:",
+  capture.output(print(summaryStats$perRow, row.names = FALSE))
+)
+writeLines(summaryLines, file.path(runDir, "summary.txt"))
+write.csv(summaryStats$perRow, file.path(runDir, "per_row.csv"), row.names = FALSE)
+
+cat(sprintf("\nSaved run artifacts to %s\n", runDir))
+cat("  raw.rds          — full inputs/chains for post-hoc stats without re-running MCMC\n")
+cat("  summary.rds/txt  — match evaluation summaries\n")
+cat("  per_row.csv      — per-establishment accuracy table\n")
+cat("  density_best_vs_true.png\n")
+cat("  checkAlgoMultResults.png (repo root convenience copy)\n")
