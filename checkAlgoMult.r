@@ -6,6 +6,8 @@ library(betareg)
 
 #reading the file
 namesFile = read.csv("Gov Orgs ONS.csv", header = TRUE)
+namesFile$Institutions = stringr::str_conv(namesFile$Institutions, "UTF-8")
+
 #number of records in file A
 #number of records in file A
 allRecA = 40
@@ -36,8 +38,12 @@ for(i in 1:(allRecA+numKnown))
 {
   newName = FileA[i,1]
   whichChange = rbinom(1,1,0.8)
-  
-  if(whichChange==1)
+
+  # ORIGINAL polarity (active): whichChange==0 -> mild. With p=0.8 this sends ~80% to harsh.
+  # Flip by commenting this block and uncommenting the whichChange==1 block below.
+  if(whichChange==0)
+  # CORRECTED polarity (commented): whichChange==1 -> mild (~80% mild / ~20% harsh).
+  # if(whichChange==1)
   {
     whichToDo = sample(1:3,nchar(newName),prob=c(0.9,0.05,0.05),replace=TRUE)
     for(j in which(whichToDo==2))
@@ -45,7 +51,11 @@ for(i in 1:(allRecA+numKnown))
       substr(newName, j, j) = sample(letters,1,replace=TRUE)
     }
     
-    for(j in sort(which(whichToDo==3),decreasing=TRUE))
+    # ORIGINAL deletion order (active): left-to-right; later indices shift after each delete.
+    # Flip by commenting this and uncommenting decreasing=TRUE below.
+    for(j in sort(which(whichToDo==3),decreasing=FALSE))
+    # CORRECTED: delete right-to-left so indices stay valid.
+    # for(j in sort(which(whichToDo==3),decreasing=TRUE))
     {
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
@@ -57,7 +67,11 @@ for(i in 1:(allRecA+numKnown))
       substr(newName, j, j) = sample(letters,1,replace=TRUE)
     }
     
-    for(j in sort(which(whichToDo==3),decreasing=TRUE))
+    # ORIGINAL deletion order (active): left-to-right; later indices shift after each delete.
+    # Flip by commenting this and uncommenting decreasing=TRUE below.
+    for(j in sort(which(whichToDo==3),decreasing=FALSE))
+    # CORRECTED: delete right-to-left so indices stay valid.
+    # for(j in sort(which(whichToDo==3),decreasing=TRUE))
     {
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
