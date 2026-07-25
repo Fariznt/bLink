@@ -3,6 +3,7 @@ library(levitate)     # lev_token_set_ratio for name similarity
 library(rstanarm)     # stan_betareg for lmu / lsig
 # Load reference institution names from CSV (column "Institutions" used below)
 namesFile = read.csv("Gov Orgs ONS.csv", header = TRUE)
+namesFile$Institutions = stringr::str_conv(namesFile$Institutions, "UTF-8")
 
 # Simulation size: file A (FDI), establishments to match
 allRecA = 40

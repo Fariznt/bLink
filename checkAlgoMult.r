@@ -1,42 +1,55 @@
-rm(list = ls())
-library(stringdist)
-library(levitate)
-library(rstanarm)
-library(betareg)
+rm(list = ls())  # wipe workspace so leftover objects from a prior run cannot pollute this one
+library(stringdist)   # optional string distances (commented alternative below)
+library(levitate)     # lev_token_set_ratio for name similarity
+library(rstanarm)     # stan_betareg for lmu / lsig
+library(betareg)      # beta regression utilities (loaded alongside rstanarm)
 
-#reading the file
+# Load reference institution names from CSV (column "Institutions" used below)
 namesFile = read.csv("Gov Orgs ONS.csv", header = TRUE)
 namesFile$Institutions = stringr::str_conv(namesFile$Institutions, "UTF-8")
 
-#number of records in file A
-#number of records in file A
+# Simulation size: file A (FDI), establishments to match
 allRecA = 40
-#number of records in B
+# Simulation size: file B (QCEW), candidate pool (first allRecB rows only/incorrect ones)
 allRecB = 1000
-#number of records that known to be links. Help in grounding the the sampling
+# Extra rows appended to B with planted correct links; ground truth associated with these
+# are used to check the sampler later
 numKnown = 200
-#number of employess in each EIN
+
+# In checkAlgo: one random employee count per row (single scalar).
+# Here: each row gets a 50-column state employment matrix (many cells zeroed), then a total.
+# rgamma(...): draw continuous gamma values; round() turns them into integer headcounts.
+# matrix(..., nrow, ncol): reshape the long vector into (allRecB+numKnown) rows × 50 states.
 numEmpPerState = matrix(round(rgamma((allRecB+numKnown)*50,100,1.5)),
                         allRecB+numKnown,50)
 
+# Bernoulli(0.2) mask per cell: rbinom(n, size=1, p=0.2) -> 0/1; round() is redundant but harmless.
+# Most state cells become zero so employment is sparse across states (like real multi-state EINs).
 numEmp0 = matrix(round(rbinom((allRecB+numKnown)*50,1,0.2)),
                         allRecB+numKnown,50)
 
-numEmpPerState = numEmpPerState*numEmp0
+numEmpPerState = numEmpPerState*numEmp0  # elementwise: keep count only where mask is 1
+# apply(matrix, 1, sum): margin 1 = row-wise; total employees = sum over 50 states
 numEmpTot = apply(numEmpPerState,1,sum)
 
-#selecting the names for file QCEW
+# Build file B in one step: name + 50 state columns + total (unlike checkAlgo's cbind of name+count).
+# sample(..., replace=FALSE): draw distinct institution names, no repeats.
 randSelectB = sample(namesFile$Institutions, allRecB + numKnown,replace = FALSE)
 FileB = data.frame(randSelectB,numEmpPerState,numEmpTot)
-#selecting which would be in FDI
+# Row indices in B that are copied into A (true links for evaluation); no replacement
+# Note: spelled whicInA (missing 'h') throughout this script - keep consistent with that name.
 whicInA = sample(1:allRecB,allRecA,replace=FALSE)
+# File A = those B rows plus the numKnown planted link rows at the end of B
 FileA = FileB[c(whicInA,(allRecB+1):(allRecB+numKnown)),]
 
 
-#inserting error to string name charceter by character
+# In checkAlgo: always uses the same mild typo rates on every name.
+# Here: each name tosses a coin (rbinom) - polarity below controls mild vs harsher typo rates.
+# Perturb File A names character-by-character (random typo or deletion) to mimic noisy reporting
 for(i in 1:(allRecA+numKnown))
 {
-  newName = FileA[i,1]
+  newName = FileA[i,1]  # column 1 is the institution name
+  # Coin flip: 1 with probability 0.8, else 0. Which branch is "mild" depends on polarity below.
   whichChange = rbinom(1,1,0.8)
 
   # ORIGINAL polarity (active): whichChange==0 -> mild. With p=0.8 this sends ~80% to harsh.
@@ -45,21 +58,25 @@ for(i in 1:(allRecA+numKnown))
   # CORRECTED polarity (commented): whichChange==1 -> mild (~80% mild / ~20% harsh).
   # if(whichChange==1)
   {
+    # Mild rates: per character, 1 = leave as-is, 2 = replace with random letter, 3 = delete
     whichToDo = sample(1:3,nchar(newName),prob=c(0.9,0.05,0.05),replace=TRUE)
-    for(j in which(whichToDo==2))
+    for(j in which(whichToDo==2))  # which(): indices where condition is TRUE
     {
-      substr(newName, j, j) = sample(letters,1,replace=TRUE)
+      substr(newName, j, j) = sample(letters,1,replace=TRUE)  # sample 1 random letter at index j
     }
     
     # ORIGINAL deletion order (active): left-to-right; later indices shift after each delete.
     # Flip by commenting this and uncommenting decreasing=TRUE below.
     for(j in sort(which(whichToDo==3),decreasing=FALSE))
-    # CORRECTED: delete right-to-left so indices stay valid.
+    # CORRECTED: delete right-to-left so indices stay valid (same as checkAlgo).
     # for(j in sort(which(whichToDo==3),decreasing=TRUE))
     {
+      # paste(left, right, sep=""): glue the parts around the deleted character
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
   } else{
+    # Harsher rates: replace/delete probability scales with name length via 0.02^(nchar)
+    # Longer names → tiny typo probs; shorter names → relatively harsher noise.
     whichToDo = sample(1:3,nchar(newName),prob=c((1-2*0.02^(nchar(newName))),0.02^(nchar(newName)),
                                                  0.02^(nchar(newName))),replace=TRUE)
     for(j in which(whichToDo==2))
@@ -76,216 +93,282 @@ for(i in 1:(allRecA+numKnown))
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
   }
-  FileA[i,1] = newName
+  FileA[i,1] = newName  # write the noisy name back into File A
 
 }
 
-#calculating distance matrix
-#distMatrix = outer(FileA[,1], FileB[,1], stringdist, method="lv")
+# Similarity of every A name vs every B name: matrix rows = A, columns = B.
+# outer(x, y, FUN): apply FUN to every pair (x_i, y_j); here FUN is lev_token_set_ratio.
+#distMatrix = outer(FileA[,1], FileB[,1], stringdist, method="lv")  # alt: raw Levenshtein
 distMatrix = outer(FileA[,1], FileB[,1], lev_token_set_ratio)
-distMatrix[which(distMatrix == 1)] = 0.9999
+# Clamp 1 and 0 so values stay strictly inside (0,1) for beta likelihoods later
+distMatrix[which(distMatrix == 1)] = 0.9999  # to keep beta dist finite
 distMatrix[which(distMatrix == 0)] = 0.0001
+# Exact-match flag matrix (checkAlgo has no analogue): 1 if similarity >= 0.9, else 0.
+# Used later for an extra Bernoulli match parameter probE.
 EqualMat=distMatrix
 EqualMat[which(distMatrix >= 0.9)] = 1
 EqualMat[which(distMatrix < 0.9)] = 0
 
-#creating companies in FDI that have multiple EINs to calculate employment
-numGroups = (allRecA+numKnown)/2
-sameGroup = sample(1:numGroups,allRecA+numKnown, replace = TRUE)
-numGroups = length(unique(sameGroup))
+# Assign each A-row to a "company" group (same idea as checkAlgo).
+# Companies can have multiple EINs; employment is later aggregated within group.
+numGroups = (allRecA+numKnown)/2  # half as many groups as institutions to match
+sameGroup = sample(1:numGroups,allRecA+numKnown, replace = TRUE)  # group label per A-row
+numGroups = length(unique(sameGroup))  # re-init: sampler might skip some group ids
+# ..this is tacky but the point is to know the actual number of groups and indices assigned
 
-
+# For each of the 50 state columns (FileA cols 2..51): aggregate employment by company,
+# then add synthetic noise / zero-pattern flips so A's state pattern is not a perfect copy of B.
+# jj indexes columns: 2 = first state, ..., 51 = 50th state.
 for(jj in 2:51)
 {
-    perGroup = matrix(0,2,(allRecA+numKnown)/2)
+    # Row 1 will hold company totals; row 2 will hold noisy zero/nonzero flags
+    perGroup = matrix(0,2,(allRecA+numKnown)/2)  # 2 x (numGroups capacity) of zeros
+    # tapply(vec, groups, fun): split vec by group label, apply fun to each piece
     totalNumEmp = tapply(as.numeric(FileA[,jj]), sameGroup, sum)
-    isEmpN0 = as.numeric(totalNumEmp > 0)
-    isEmpN0E = isEmpN0
-    numZeros = sum(1-isEmpN0)
-    numGZero = sum(isEmpN0)
+    isEmpN0 = as.numeric(totalNumEmp > 0)   # 1 if company has any employment in this state
+    isEmpN0E = isEmpN0                      # copy; then flip some bits to simulate reporting error
+    numZeros = sum(1-isEmpN0)               # how many companies are truly zero in this state
+    numGZero = sum(isEmpN0)                 # how many are truly nonzero
+    # False positives: ~5% of true-zeros become reported nonzero
     isEmpN0E[which(isEmpN0==0)] = rbinom(numZeros, 1, 0.05)
+    # False negatives: ~2% of true-nonzeros become reported zero (keep 98% as 1)
     isEmpN0E[which(isEmpN0==1)] = rbinom(numGZero, 1, 0.98)
     
+    # whichMix: 90% of companies get small noise (5%), 10% get larger noise (15%)
     whichMix = rbinom((allRecA+numKnown)/2,1, 0.9)
-    usedGrpNum = as.numeric(names(totalNumEmp))
-    perGroup[1,usedGrpNum] = totalNumEmp
-    perGroup[2,usedGrpNum] = isEmpN0E
+    usedGrpNum = as.numeric(names(totalNumEmp))  # group ids that actually appear (tapply names)
+    perGroup[1,usedGrpNum] = totalNumEmp         # company totals into row 1
+    perGroup[2,usedGrpNum] = isEmpN0E            # noisy zero/nonzero flags into row 2
     
+    # If flag is 0 → movedTot is 0; if 1 → total + ceiling(noisy bump).
+    # rnorm(n, mean, sd): normal noise; ceiling() rounds up to whole employees.
+    # Noise scale = mix of 5% or 15% of (total+1), depending on whichMix.
     movedTot = perGroup[2,]*(perGroup[1,] + ceiling(rnorm(length(perGroup[1,]), 
                                                                              1, (whichMix*0.05+(1-whichMix)*0.15)*(perGroup[1,]+1))))
     
+    # Broadcast company-level noisy total back onto every establishment in that company
     FileA[,jj] = movedTot[sameGroup]
 
 }
 
+# Column 52 = row sum of the 50 (possibly noisy) state columns = enterprise total on A
 FileA[,52] = apply(FileA[,2:51],1,sum)
   
-FileAIsZero = +(FileA[,2:51] == 0)
-FileAIsNZero = +(!(FileA[,2:51] == 0))
-
+# Binary presence/absence matrices for likelihood of state patterns later.
+# +(condition) coerces TRUE/FALSE to 1/0.
+FileAIsZero = +(FileA[,2:51] == 0)       # 1 where A reports zero in that state
+FileAIsNZero = +(!(FileA[,2:51] == 0))   # 1 where A reports nonzero
 FileBIsZero = +(FileB[,2:51] == 0)
 FileBIsNZero = +(!(FileB[,2:51] == 0))
 
-#total employees in enterprise
+# Per-company (enterprise) total employment on A: one unique value per group label.
+# tapply(..., unique) because every establishment in a group was given the same company total.
 totalEmpA = tapply(FileA$numEmpTot, sameGroup, unique)
+
+# Helper: for one enterprise (entNum), sum B employment linked to that enterprise's establishments.
+# vectEmp = employment vector (e.g. FileB$numEmpTot); permutUse = current A→B matching.
 sumTotalLinked = function(entNum, vectEmp, groupIndex, permutUse)
 {
-  whichEstab = which(groupIndex == entNum)
-  return(sum(vectEmp[permutUse[whichEstab]]))
+  whichEstab = which(groupIndex == entNum)  # A-row indices belonging to this enterprise
+  return(sum(vectEmp[permutUse[whichEstab]]))  # sum B totals at the matched B indices
 }
 
-#Employees in each state
+# Build enterprise-level state zero/nonzero patterns from A (one row per unique group).
+# Used later to compare against patterns implied by the current B links.
 empInStateZero = NULL
 empInStateNZero = NULL
 for(i in unique(sameGroup))
 {
-  entVal = which(sameGroup == i)[1] 
-  empInStateZero = rbind(empInStateZero,FileAIsZero[entVal,])  
-  empInStateNZero = rbind(empInStateNZero,FileAIsNZero[entVal,])  
+  entVal = which(sameGroup == i)[1]  # any one establishment in the enterprise (patterns match within group)
+  empInStateZero = rbind(empInStateZero,FileAIsZero[entVal,])    # rbind: stack rows
+  empInStateNZero = rbind(empInStateNZero,FileAIsNZero[entVal,])
 }
+# 100 columns: first 50 = zero flags, next 50 = nonzero flags (for agreement scoring)
 empInStateAll = cbind(empInStateZero,empInStateNZero)
 
+# Helper: for one enterprise under a proposed matching, OR together the B establishments'
+# state presence — enterprise has state s nonzero if ANY linked B row is nonzero in s.
 empInStateLinked = function(entNum, matEmpZero, matEmpNZero, groupIndex, permutUse)
 {
   entVal = which(groupIndex == entNum)
-  indexEmp = permutUse[entVal]
-  indexEmp = indexEmp[!is.na(indexEmp)]
+  indexEmp = permutUse[entVal]           # B indices currently linked to this enterprise's A rows
+  indexEmp = indexEmp[!is.na(indexEmp)]  # drop unmatched slots
   if(length(indexEmp) == 0) {
-    return(c(rep(0, 50), rep(0, 50)))
+    return(c(rep(0, 50), rep(0, 50)))    # no links → all-zero pattern (50 zero + 50 nonzero slots)
   }
-  nzeroEmpEstB = matEmpNZero[indexEmp, , drop = FALSE]
+  nzeroEmpEstB = matEmpNZero[indexEmp, , drop = FALSE]  # drop=FALSE keeps a 1-row matrix as a matrix
   
+  # OrOnVec defined below: 1 if any establishment in the stack is nonzero for that state
   overallEmpNZeroE = as.numeric(apply(nzeroEmpEstB, 2, OrOnVec))
   overallEmpZeroE = 1 - overallEmpNZeroE
   
-  return(c(overallEmpZeroE, overallEmpNZeroE))
+  return(c(overallEmpZeroE, overallEmpNZeroE))  # length-100 vector aligned with empInStateAll
 }
 
-#number of MCMC iteratrion
+# Outer MCMC length. MhSteps is leftover from checkAlgo's pairwise swap updates;
+# this script does not use it (it Gibbs-samples each A row's B partner instead).
 numMCMC = 4000
 MhSteps = 300
 
-# starting from random unknown matches; known links stay fixed at planted B indices
+# In checkAlgo: a random shuffle of all B indices, then order() to invert for A.
+# Here: start from random unknown matches; known links stay fixed at planted B indices.
+# c(...): concatenate the random unknown-block matches with the known-block B indices.
 permutStart = c(sample(1:allRecB, allRecA, replace = FALSE),
                 (allRecB + 1):(allRecB + numKnown))
 
-#saving the permutation in as A to B or B to A
-permutA = matrix(NA, allRecA+numKnown, numMCMC)
+# Store match history. Unlike checkAlgo (only allRecA rows in permutA), both matrices
+# include all A rows (allRecA + numKnown) / all B rows (allRecB + numKnown).
+# permutA[i,k] = B-index for A-row i at MCMC step k
+# permutB[j,k] = A-row for B j (NA if unmatched)
+permutA = matrix(NA, allRecA+numKnown, numMCMC)  # NA = null; rows × MCMC columns
 permutB = matrix(NA, allRecB+numKnown, numMCMC)
 
+# Column 1: write the starting matches directly (no order() step like checkAlgo).
 permutA[,1] = permutStart
+# Invert: at each B index named in permutStart, store which A-row points there
 permutB[permutStart,1] = c(1:(allRecA+numKnown))
-# truth start (for debugging only):
+# truth start (for debugging only) — uncomment to initialize at the correct links:
 # permutStart = c(whicInA,(allRecB+1):(allRecB+numKnown))
 # permutA[,1] = permutStart
 # permutB[permutStart,1] = c(1:(allRecA+numKnown))
   
-#vectors for parmaters estimates names
-lmu = rep(1, numMCMC+1)
-lsig = rep(1, numMCMC+1)
-sigma = rep(1, numMCMC+1)
-probE = rep(1, numMCMC+1)
+# Vectors (length numMCMC+1) to store a parameter value at every MCMC step; index 1 is the start.
+# Name-similarity beta mean / precision, plus exact-match probability (checkAlgo has no probE).
+lmu = rep(1, numMCMC+1)     # rep(value, n): repeat value n times; beta mean for name similarity
+lsig = rep(1, numMCMC+1)    # beta precision (phi)
+sigma = rep(1, numMCMC+1)   # leftover scale from checkAlgo employment-balance idea (init only below)
+probE = rep(1, numMCMC+1)   # P(exact-name flag = 1) for EqualMat Bernoulli likelihood
 
-#vectors for parmaters estimates overall employment
-muTotEmp = rep(1, numMCMC+1)
-sigTotEmp = rep(1, numMCMC+1)
+# Parameters for how log enterprise totals differ between A and linked B
+muTotEmp = rep(1, numMCMC+1)    # mean of log(A total) - log(linked B total)
+sigTotEmp = rep(1, numMCMC+1)   # sd of that difference
 
-#vectors for parmaters estimates state specific employment
-# start away from 0 so dbinom(..., p=0) does not make agreement impossible
-pProbMatEmpZero = matrix(0.7, numMCMC+1, 50)
+# Per-state agreement probabilities: P(A and linked-B agree on zero / on nonzero) for each of 50 states.
+# Start away from 0 so dbinom(..., p=0) does not make agreement impossible at step 1.
+pProbMatEmpZero = matrix(0.7, numMCMC+1, 50)    # rows = MCMC step, cols = state
 pProbMatEmpNZero = matrix(0.7, numMCMC+1, 50)
 
-#starting values
+# Starting values for name model: fit beta regression on planted known-link similarities only
+# (checkAlgo hard-codes lmu[1]/lsig[1] instead of fitting first).
+# cbind(row, col) builds index pairs; distMatrix[cbind(...)] reads those cells as a vector.
 distVec = distMatrix[cbind((allRecA+1):(allRecA+numKnown),(allRecB+1):(allRecB+numKnown))]
-distVec = data.frame(distVec)
+distVec = data.frame(distVec)  # stan_betareg expects a data frame
 distVec2 = EqualMat[cbind((allRecA+1):(allRecA+numKnown),(allRecB+1):(allRecB+numKnown))]
 distVec2 = data.frame(distVec2)
 
-prior_int = normal(location = 1.3, scale = 0.5)
+prior_int = normal(location = 1.3, scale = 0.5)  # prior on beta-regression intercept
+prior_phi = normal(location = 4.7, scale = 0.5)  # prior on beta-regression precision
 
-prior_phi = normal(location = 4.7, scale = 0.5)
-
+# Fit beta model on known-link similarities; take MCMC draw 500 as the starting lmu / lsig
 betaReg = stan_betareg(distVec~1,data = distVec, link = "logit", chains = 1, iter = 1000,
                        prior_intercept = prior_int, prior_phi = prior_phi)
-val = as.matrix(betaReg)[500,]
-lmu[1] = 1/(1+exp(-val[1]))
+val = as.matrix(betaReg)[500,]  # as.matrix() pulls posterior draws; one row = one draw
+lmu[1] = 1/(1+exp(-val[1]))     # logit link: convert intercept back to a (0,1) mean
 lsig[1] = val[2]
+# rbeta(1, a, b): one Beta(a,b) draw. Here a/b updated by counts of exact vs non-exact known pairs.
 probE[1] = rbeta(1,1+sum(distVec2),1+sum(1-distVec2))
 
+# Hard-coded alternatives (not used):
 #lmu[1] = 0.81
 #lsig[1] = 4.3
 #probE[1] = 0.2
 
 #lmu[1] = mean((distMatrix[cbind(permutStart[which(permutStart <= allRecA)],which(permutStart <= allRecA))]))
 
+# Starting sigma: how far company employment totals in A diverge from summed B employment per group.
+# Same sd() idea as checkAlgo, but uses enterprise totals (numEmpTot), not numEmpPerGroup.
 numEmpLink = tapply(FileB$numEmpTot[permutA[,1]], sameGroup, sum)
 totalNumEmp = tapply(FileA$numEmpTot, sameGroup, unique)
-sigma = sd(totalNumEmp-numEmpLink)
+sigma = sd(totalNumEmp-numEmpLink)  # sd() = standard deviation of residuals
 
+# Logical OR across establishments for one state column: 1 if any is nonzero.
 OrOnVec = function(xx)
 {
   return(as.numeric(sum(xx) > 0))
 }
-#start of MCMC
-samp2 = c(0,0)
-vec= 1:allRecB
 
-#prior for total employment
+# Outer MCMC loop setup. samp2 / vec are leftover from checkAlgo's swap MH (unused here).
+samp2 = c(0,0)     # c() builds a vector; was for two B-row indices in a swap
+vec= 1:allRecB     # shorthand for the sequence 1, 2, ..., allRecB
+
+# Normal-Inverse-Gamma style prior hyperparameters for (muTotEmp, sigTotEmp)
 n_0 = 2
 v_0 = n_0 - 1
 m_0 = 0
 s2_0 = 100
 
-#function to sample beta for each state
+# Helper: Beta posterior draw for one state's agreement probability.
+# vecAgree: 0/1 vector of whether A and linked-B agreed on that state pattern across enterprises.
+# alpha0/beta0: prior pseudo-counts; rbeta updates them with observed agrees / disagrees.
 sampBetaForState = function(vecAgree, alpha0, beta0)
 {
   return(rbeta(1, alpha0 + sum(vecAgree), beta0 + sum(1 - vecAgree)))
 }
 
-#start sampling
+# Outer MCMC loop: skip i=1 (already initialized); each i updates matches then refits parameters.
+# In checkAlgo: Metropolis-Hastings swaps of two B owners, MhSteps times per outer step.
+# Here: each unknown A row is updated in turn by sampling a B partner with probability
+# based on name score, exact-match flag, total employment, and state patterns (Gibbs-style).
 for(i in 2:numMCMC)
 {
-  currPermA = permutA[,i-1]
-  currPermB = permutB[,i-1]
+  currPermA = permutA[,i-1]  # [,col] extracts one column = previous A->B matching
+  currPermB = permutB[,i-1]  # previous B->A matching
   
-  #performing quick MH steps could be updated to sample from multinomials using Gibbs  
-  #performing sampling from multinomials using Gibbs 
+  # performing sampling from multinomials using Gibbs (replaces the old MH swap block)
   
-  # carry forward known (fixed) links; unknown rows updated below
+  # Seed column i with the previous matching; known-link rows stay fixed, unknowns overwritten below
   permutA[, i] = currPermA
   permutB[, i] = currPermB
 
+  # Loop over unknown A rows only (1..allRecA). Known rows allRecA+1 .. allRecA+numKnown stay put.
   for(j in 1:allRecA) 
   {
-    # B candidates not currently matched to another A row
-    occupied = currPermA[-j]
-    occupied = occupied[!is.na(occupied)]
+    # B candidates not currently matched to another A row (one-to-one matching constraint)
+    occupied = currPermA[-j]              # [-j] drops A-row j's current partner from the list
+    occupied = occupied[!is.na(occupied)] # drop NAs (unmatched slots)
+    # %in%: membership test; !(...) keeps B indices that are free
     recBuse = (1:allRecB)[!(1:allRecB %in% occupied)]
 
-    # name + exact-match + enterprise total employment
+    # --- Score every free B candidate for A-row j (log space), then sample one ---
+    # Name similarity: dbeta(x, shape1, shape2, log=TRUE) = log Beta density
+    # Shapes from lmu (mean) and lsig (precision): mean = shape1 / (shape1 + shape2)
     distVal = dbeta(distMatrix[j,recBuse], lmu[i-1]*lsig[i-1], (1-lmu[i-1])*lsig[i-1], log = TRUE)
+    # Exact-match flag: dbinom(x, size=1, p, log=TRUE) = log Bernoulli(p) density
     distVal2 = dbinom(EqualMat[j,recBuse], 1, probE[i-1], log = TRUE)
-    estInEnterprise = which(sameGroup == sameGroup[j])
-    estInEnterprise = estInEnterprise[estInEnterprise != j]
+
+    # Enterprise total employment term: other establishments already linked in j's company,
+    # plus each candidate B's total, vs A's company total.
+    estInEnterprise = which(sameGroup == sameGroup[j])           # all A-rows in j's company
+    estInEnterprise = estInEnterprise[estInEnterprise != j]     # exclude j itself
     indexEmp = currPermA[estInEnterprise]
     indexEmp = indexEmp[!is.na(indexEmp)]
+    # totEmpLink: vector over candidates — sum of sibling B totals + this candidate's total
     totEmpLink = sum(FileB$numEmpTot[indexEmp]) + FileB$numEmpTot[recBuse]
-    aEnt = totalEmpA[as.character(sameGroup[j])]
+    aEnt = totalEmpA[as.character(sameGroup[j])]  # A's enterprise total (names are group labels)
+    # log difference; pmax(..., 1e-8) avoids log(0)
     numEmpUse = log(aEnt) - log(pmax(totEmpLink, 1e-8))
-    denseTotEmp = dnorm(numEmpUse, muTotEmp[i-1], sigTotEmp[i-1], log = TRUE)
+    denseTotEmp = dnorm(numEmpUse, muTotEmp[i-1], sigTotEmp[i-1], log = TRUE)  # dnorm: normal density
     distVal = distVal + distVal2 + denseTotEmp
+
+    # State-pattern term: OR of sibling B nonzero flags, then OR in each candidate; compare to A's flags.
     if (length(indexEmp) == 0) {
-      overallEmpNZeroE = rep(0, 50)
+      overallEmpNZeroE = rep(0, 50)  # no siblings linked yet → all-zero baseline
     } else {
+      # apply(..., 2, OrOnVec): for each state column, OR across sibling establishments
       overallEmpNZeroE = as.numeric(apply(FileBIsNZero[indexEmp, , drop = FALSE], 2, OrOnVec))
     }
-    nzeroEmpEstBProp = FileBIsNZero[recBuse, , drop = FALSE]
+    nzeroEmpEstBProp = FileBIsNZero[recBuse, , drop = FALSE]  # candidates × 50 states
+    # sweep(mat, 2, vec, pmax): per column, pmax(mat[,s], vec[s]) — OR candidate into sibling pattern
     overallEmpNZeroP = sweep(nzeroEmpEstBProp, 2, overallEmpNZeroE, pmax)
     overallEmpZeroP = 1 - overallEmpNZeroP
     aZero = as.numeric(FileAIsZero[j, ])
     aNZero = as.numeric(FileAIsNZero[j, ])
+    # sweep(..., "=="): TRUE where proposed enterprise pattern matches A's zero/nonzero flag
     compEmpZeroP = sweep(overallEmpZeroP, 2, aZero, "==")
     compEmpNZeroP = sweep(overallEmpNZeroP, 2, aNZero, "==")
+    # dbinom on agreement (TRUE→1): log likelihood under current per-state agreement probs.
+    # col(compEmpZeroP) gives the state index for each cell so p can vary by column.
     likePerStateZero = matrix(
       dbinom(as.vector(compEmpZeroP + 0), size = 1,
              p = pProbMatEmpZero[i - 1, col(compEmpZeroP)], log = TRUE),
@@ -294,208 +377,133 @@ for(i in 2:numMCMC)
       dbinom(as.vector(compEmpNZeroP + 0), size = 1,
              p = pProbMatEmpNZero[i - 1, col(compEmpNZeroP)], log = TRUE),
       nrow = nrow(compEmpNZeroP))
-    denseEmpZero = rowSums(likePerStateZero)
-    denseNEmpZero = rowSums(likePerStateNZero)
+    denseEmpZero = rowSums(likePerStateZero)    # sum loglik over 50 states (zero channel)
+    denseNEmpZero = rowSums(likePerStateNZero)  # sum loglik over 50 states (nonzero channel)
     distVal = distVal + denseEmpZero + denseNEmpZero
+
+    # Numerically stable softmax: subtract max before exp so probs don't underflow/overflow
     maxVal = max(distVal)
-    
+    # sample(..., prob=...): draw one B index with probability proportional to exp(log score)
     newB = sample(recBuse,1,replace = FALSE,prob=exp(distVal-maxVal))
     oldB = currPermA[j]
     if(!is.na(oldB)) {
-      currPermB[oldB] = NA
+      currPermB[oldB] = NA  # free the old B slot in the inverse map
     }
     currPermA[j] = newB
     currPermB[newB] = j
-    permutA[j,i] = newB
+    permutA[j,i] = newB   # write into the chain for this outer iteration
     permutB[newB,i] = j
     
-    #upper = dnorm(log(distMatrix[propPerB[samp2[2]],samp2[2]]), lmu[i-1], lsig[i-1], log = TRUE) +
-    
-    #        dnorm(log(distMatrix[propPerB[samp2[1]],samp2[1]]), lmu[i-1], lsig[i-1], log = TRUE)
-    
+    # --- Dead code below: leftover MH swap likelihood from checkAlgo / older BEA drafts ---    
     #upper = dbeta((distMatrix[propPerB[samp2[2]],samp2[2]]), lmu[i-1]*lsig[i-1], (1-lmu[i-1])*lsig[i-1], log = TRUE) +
-    
     #  dbeta((distMatrix[propPerB[samp2[1]],samp2[1]]), lmu[i-1]*lsig[i-1], (1-lmu[i-1])*lsig[i-1], log = TRUE)
-    
-    
-    
     #lower = dnorm(log(distMatrix[currPermB[samp2[2]],samp2[2]]), lmu[i-1], lsig[i-1], log = TRUE) +
-    
     #        dnorm(log(distMatrix[currPermB[samp2[1]],samp2[1]]), lmu[i-1], lsig[i-1], log = TRUE)
-    
     #lower = dbeta((distMatrix[currPermB[samp2[2]],samp2[2]]), lmu[i-1]*lsig[i-1], (1-lmu[i-1])*lsig[i-1], log = TRUE) +
-    
     #  dbeta((distMatrix[currPermB[samp2[1]],samp2[1]]), lmu[i-1]*lsig[i-1], (1-lmu[i-1])*lsig[i-1], log = TRUE)
-    
-    # if(dataForUseA$bea_id[propPerB[samp2[1]]] != dataForUseA$bea_id[propPerB[samp2[2]]])
-    
-    # {
-    
-    #   newGroup1 = dataForUseA$bea_id[propPerB[samp2[1]]]
-    
-    #   sameGroupA1 = which(dataForUseA$bea_id == newGroup1)
-    
-    #   sumInGroup1 = sum(dataForUseB$emp_m[c(propPerA[sameGroupA1[sameGroupA1 <= allRecA]],
-    
-    #                                    allRecB+sameGroupA1[sameGroupA1 > allRecA]-allRecA)]) -
-    
-    #     dataForUseA$emp[propPerB[samp2[1]]]
-    
-    #   newGroup2 = dataForUseA$bea_id[propPerB[samp2[2]]]
-    
-    #   sameGroupA2 = which(dataForUseA$bea_id == newGroup2)
-    
-    #   sumInGroup2 = sum(dataForUseB$emp_m[c(propPerA[sameGroupA2[sameGroupA2 <= allRecA]],
-    
-    #                                    allRecB+sameGroupA2[sameGroupA2 > allRecA]-allRecA)]) -
-    
-    #     dataForUseA$emp[propPerB[samp2[2]]]  
-    
-    #   upper = upper + dnorm(sumInGroup1,mu[i-1],sigma[i-1], log = TRUE) +
-    
-    #                 dnorm(sumInGroup2,mu[i-1],sigma[i-1], log = TRUE)
-    
-    #  
-    
-    #   newGroup1 = dataForUseA$bea_id[currPermB[samp2[1]]]
-    
-    #   sameGroupA1 = which(dataForUseA$bea_id == newGroup1)
-    
-    #   sumInGroup1 = sum(dataForUseB$emp_m[c(currPermA[sameGroupA1[sameGroupA1 <= allRecA]],
-    
-    #                                    allRecB+sameGroupA1[sameGroupA1 > allRecA]-allRecA)]) -
-    
-    #     dataForUseA$emp[currPermB[samp2[1]]]
-    
-    #   newGroup2 = dataForUseA$bea_id[currPermB[samp2[2]]]
-    
-    #   sameGroupA2 = which(dataForUseA$bea_id == newGroup2)
-    
-    #   sumInGroup2 = sum(dataForUseB$emp_m[c(currPermA[sameGroupA2[sameGroupA2 <= allRecA]],
-    
-    #                                    allRecB+sameGroupA2[sameGroupA2 > allRecA]-allRecA)]) -
-    
-    #     dataForUseA$emp[currPermB[samp2[2]]]  
-    
-    #   lower = lower + dnorm(sumInGroup1,mu[i-1],sigma[i-1], log = TRUE) +
-    
-    #                         dnorm(sumInGroup2,mu[i-1],sigma[i-1], log = TRUE)
-    
-    # }
+    # if(dataForUseA$bea_id[propPerB[samp2[1]]] != dataForUseA$bea_id[propPerB[samp2[2]]]) { ... }
     
   }
   
-  # permutA already includes known-link rows; do not append them again
+  # --- Parameter updates given the new matching (Gibbs-style) ---
+  # Name-similarity scores for every matched pair (known rows already in permutA; do not append again)
   distVec = distMatrix[cbind(1:(allRecA+numKnown), permutA[,i])]
   distVec = data.frame(distVec)
   distVec2 = EqualMat[cbind(1:(allRecA+numKnown), permutA[,i])]
   distVec2 = data.frame(distVec2)
   #prior_int = normal(location = 1.3, scale = 0.5)
-  
   #prior_phi = normal(location = 4.7, scale = 0.5)
   
-  #regression paramter estimates
-  
+  # Refit beta model on current similarities; take MCMC draw 500 as the new lmu and lsig
   betaReg = stan_betareg(distVec~1,data = distVec, link = "logit", chains = 1, iter = 1000,
-                         
                          prior_intercept = prior_int, prior_phi = prior_phi)
-  
   val = as.matrix(betaReg)[500,]
-  
-  lmu[i] = 1/(1+exp(-val[1]))
-  
+  lmu[i] = 1/(1+exp(-val[1]))    # logit link: convert intercept back to a (0,1) mean
   lsig[i] = val[2]
-  
+  # Exact-match probability: Beta posterior with counts of exact vs non-exact under current matching
   probE[i] = rbeta(1,1+sum(distVec2),1+sum(1-distVec2))
   
-  
+  # Enterprise total-employment parameters: log(A) - log(linked B) residuals across groups
   groupIds = sort(unique(sameGroup))
+  # sapply(ids, fun, ...): call fun once per id; here sumTotalLinked for each enterprise
   totEmpLinkedB = sapply(groupIds, sumTotalLinked, FileB$numEmpTot, sameGroup, permutA[,i])
   totalEmpAUse = totalEmpA[as.character(groupIds)]
   mTotalDiff = mean(log(totalEmpAUse) - log(totEmpLinkedB))
   vTotalDiff = var(log(totalEmpAUse) - log(totEmpLinkedB))
   
+  # Posterior NIG update for (muTotEmp, sigTotEmp) given the prior (n_0, v_0, m_0, s2_0)
   nTotEmp = length(groupIds)
   n_n = n_0 + nTotEmp
   m_n = (nTotEmp*mTotalDiff + n_0*m_0)/n_n
   v_n = v_0 + nTotEmp
   s2_n = ((nTotEmp-1)*vTotalDiff + v_0*s2_0 + n_0*nTotEmp*(m_0 - mTotalDiff)^2/n_n)/v_n
   
+  # Draw precision via gamma, convert to sd; then draw mean given that sd
   sigTotEmp[i] = 1/sqrt(rgamma(1, shape = v_n/2, rate=s2_n*v_n/2))
   muTotEmp[i] = rnorm(1, mean=m_n, sd=sigTotEmp[i]/(sqrt(n_n)))
   
-  
+  # State-pattern agreement: for each enterprise, compare linked-B OR-pattern to A's pattern
   empLinkedInState = sapply(unique(sameGroup), empInStateLinked,
                             FileBIsZero, FileBIsNZero, sameGroup, permutA[,i])
-  # sapply returns 100 x nGroups; align with empInStateAll (nGroups x 100)
-  totMatrix = t(empLinkedInState) == empInStateAll
+  # sapply returns 100 x nGroups; align with empInStateAll (nGroups x 100) via t()
+  totMatrix = t(empLinkedInState) == empInStateAll  # TRUE where A and linked-B agree
   
+  # One Beta draw per state-channel column (50 zero + 50 nonzero)
   betaEmpPerState = apply(totMatrix, 2, sampBetaForState, alpha0 = 0.7, beta0 = 0.3)
   pProbMatEmpZero[i,] = betaEmpPerState[1:50]
   pProbMatEmpNZero[i,] = betaEmpPerState[51:100]
   
+  # Fixed-hyperparameter / old sigma Gibbs alternatives (not used):
   #lmu[i] = 1/(1+exp(-1.3))
-  
   #lsig[i]= 4.7
-  
   #mm = mean(log(distMatrix[cbind(1:allRecA,permutA[,i])]))
-  
   #mm = 1.5
-  
   #S = sum((log(distMatrix[cbind(1:allRecA,permutA[,i])]) - mm)^2)
-  
   #lsig[i] = S/rchisq(1, allRecA - 1)
-  
   #lsig[i] = 0.5
-  
   #lmu[i] = rnorm(1, mean = mm, sd = sqrt(lsig)/sqrt(allRecA))
   
-  
-  
-  #number of employees comparison
-  
-  
+  # In checkAlgo: sigma is Gibbs-updated each iteration from squared employment residuals.
+  # Here that update is disabled; muTotEmp / sigTotEmp / state probs are used instead.
   # numEmpLink = tapply(dataForUseB$emp_m[c(permutA[,1], (allRecB+1):(allRecB+numKnownB))],
-  
   #                     dataForUseA$bea_id, sum)
-  
-  #
-  
   # valPos = log(totalNumEmpA-numEmpLink+50000)
-  
   # sigma[i] = numGroupsA * mean(valPos^2) / rchisq(1,df=numGroupsA)
+  # mu[i] = rnorm(1,mean(valPos), sqrt(sigma[i])/numGroupsA))
   
-  # mu[i] = rnorm(1,mean(valPos), sqrt(sigma[i]/numGroupsA))
-  
-} 
-
-
-
-Mode <- function(x) {
-  ux <- unique(x)
-  ux[which.max(tabulate(match(x, ux)))]
 }
 
-#calculating most prominent match for each record
+
+# Helper: most common value in a vector (discrete "posterior mode" over MCMC columns).
+Mode <- function(x) {
+  ux <- unique(x)                        # unique(): drop duplicates, keep one of each value
+  ux[which.max(tabulate(match(x, ux)))]  # tabulate counts occurrences; which.max picks the mode
+}
+
+# For each A-row, mode of its matched B index over the second half of the chain (burn-in discarded)
+# apply(matrix, margin, fun): margin 1 = row-wise
 bestMatch = apply(permutA[,(numMCMC/2):numMCMC],1,Mode)
-#comparing to truth
+# Ground-truth B indices for the first allRecA rows — print side by side with estimates
 whicInA
 bestMatch
 
-#comparing the distance matrices (unknown rows only)
+# Plot kernel density of name similarity: black = estimated matches, red = true matches
+# density(): smooth distribution for plotting; lines(): overlay a second curve
 plot(density( distMatrix[cbind(1:allRecA,bestMatch[1:allRecA])]))
 lines(density( distMatrix[cbind(1:allRecA,whicInA)]),col="red")
 
+# Inspect similarity scores under posterior-mode matching vs true matching (prints in console)
 distMatrix[cbind(1:allRecA,bestMatch[1:allRecA])]
 distMatrix[cbind(1:allRecA,whicInA)]
 
-#comparing estimates
+# Beta regression on similarities for planted known-link rows only (diagonal of the known block)
 check = distMatrix[cbind((allRecA+1):(allRecA+numKnown),(allRecB+1):(allRecB+numKnown))]
 check=data.frame(check)
 betaRegC = stan_betareg(check~1,data = check, link = "logit", chains = 1, iter = 1000,
                        prior_intercept = prior_int, prior_phi = prior_phi)
-summary(betaRegC)
+summary(betaRegC)  # summary(): print fitted coefficient estimates
 
+# Same model, but using true matches for the first allRecA rows + planted tail for the rest
 check = distMatrix[cbind(1:(allRecA+numKnown),c(whicInA,(allRecB+1):(allRecB+numKnown)))]
 check=data.frame(check)
 betaRegC = stan_betareg(check~1,data = check, link = "logit", chains = 1, iter = 1000,
@@ -506,16 +514,20 @@ summary(betaRegC)
 # ADDED: match evaluation summaries + persist run artifacts under
 # checkAlgoMult_runs/run_NNN/ (no change to the original objects/plots above).
 # ---------------------------------------------------------------------------
+# Mode redefined here so this block is self-contained if run separately after the chain.
 Mode <- function(x) {
   ux <- unique(x)
   ux[which.max(tabulate(match(x, ux)))]
 }
+# Truncate to unknown rows only (permutA also holds known-link rows)
 bestMatch = bestMatch[1:allRecA]
 
-postCols = (numMCMC / 2):numMCMC
-matchCorrect = (bestMatch == whicInA)
-matchAccuracy = mean(matchCorrect)
+postCols = (numMCMC / 2):numMCMC  # columns kept after burn-in
+matchCorrect = (bestMatch == whicInA)  # TRUE/FALSE per unknown A-row
+matchAccuracy = mean(matchCorrect)    # fraction correct (TRUE counts as 1)
+# Posterior probability that the chain visited the true B for each A-row
 postProbTrue = sapply(1:allRecA, function(i) mean(permutA[i, postCols] == whicInA[i]))
+# Rank of the true B among name similarities (1 = best); rank(-sims) ranks high similarity first
 trueNameRank = sapply(1:allRecA, function(i) {
   sims = distMatrix[i, 1:allRecB]
   rank(-sims, ties.method = "min")[whicInA[i]]
@@ -523,6 +535,7 @@ trueNameRank = sapply(1:allRecA, function(i) {
 simBest = distMatrix[cbind(1:allRecA, bestMatch)]
 simTrue = distMatrix[cbind(1:allRecA, whicInA)]
 
+# Pack scalar + per-row metrics into a named list for console print and RDS save
 summaryStats = list(
   nA = allRecA,
   nB = allRecB,
@@ -549,7 +562,7 @@ summaryStats = list(
     simTrueMatch = simTrue
   )
 )
-cat("\n=== Match evaluation (added) ===\n")
+cat("\n=== Match evaluation (added) ===\n")  # cat(): print strings to console
 cat(sprintf("Mode match accuracy: %d / %d (%.1f%%)\n",
             summaryStats$nCorrect, allRecA, 100 * matchAccuracy))
 cat(sprintf("Mean posterior P(true match): %.3f\n", summaryStats$meanPostProbTrue))
@@ -559,21 +572,24 @@ cat(sprintf("Mean name similarity: bestMatch=%.3f, true=%.3f\n",
             summaryStats$meanSimBestMatch, summaryStats$meanSimTrueMatch))
 print(summaryStats$perRow)
 
+# Auto-incrementing run folder: checkAlgoMult_runs/run_001, run_002, ...
 runsRoot = "checkAlgoMult_runs"
 if (!dir.exists(runsRoot)) {
   dir.create(runsRoot)
 }
 existingRuns = list.dirs(runsRoot, full.names = FALSE, recursive = FALSE)
-runNums = suppressWarnings(as.integer(sub("^run_", "", existingRuns)))
+runNums = suppressWarnings(as.integer(sub("^run_", "", existingRuns)))  # strip "run_" prefix → int
 runNums = runNums[!is.na(runNums)]
-nextRun = if (length(runNums) == 0) 1L else max(runNums) + 1L
-runDir = file.path(runsRoot, sprintf("run_%03d", nextRun))
+nextRun = if (length(runNums) == 0) 1L else max(runNums) + 1L  # 1L = integer 1
+runDir = file.path(runsRoot, sprintf("run_%03d", nextRun))  # zero-padded folder name
 dir.create(runDir)
 
+# check currently holds the true-match similarities from the last betaRegC block above
 checkTrue = check$check
 checkKnown = distMatrix[cbind((allRecA + 1):(allRecA + numKnown),
                               (allRecB + 1):(allRecB + numKnown))]
 
+# Bundle everything needed to recompute stats later without re-running MCMC
 rawData = list(
   config = list(
     allRecA = allRecA,
@@ -614,21 +630,24 @@ rawData = list(
   prior_phi = prior_phi
 )
 
-saveRDS(rawData, file.path(runDir, "raw.rds"))
+saveRDS(rawData, file.path(runDir, "raw.rds"))          # saveRDS(): serialize R object to disk
 saveRDS(summaryStats, file.path(runDir, "summary.rds"))
 
 densityTitle = sprintf("checkAlgoMult run_%03d: name similarity (black=bestMatch, red=true)",
                        nextRun)
+# png(...); plot...; dev.off(): write plot to a PNG file instead of the screen
 png(file.path(runDir, "density_best_vs_true.png"), width = 800, height = 600)
 plot(density(simBest), main = densityTitle)
 lines(density(simTrue), col = "red")
 dev.off()
 
+# Convenience copy at repo root (overwritten each run)
 png("checkAlgoMultResults.png", width = 800, height = 600)
 plot(density(simBest), main = densityTitle)
 lines(density(simTrue), col = "red")
 dev.off()
 
+# Plain-text summary: capture.output(print(...)) turns printed table into character lines
 summaryLines = c(
   sprintf("run: %03d", nextRun),
   sprintf("allRecA=%d allRecB=%d numKnown=%d numMCMC=%d MhSteps=%d",
