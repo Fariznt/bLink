@@ -12,12 +12,13 @@ namesFile$Institutions = stringr::str_conv(namesFile$Institutions, "UTF-8")
 allRecA = 40
 # Simulation size: file B (QCEW), candidate pool (first allRecB rows only/incorrect ones)
 allRecB = 1000
-# Extra rows appended to B with planted correct links; ground truth associated with these
+# Extra rows appended to B with planted correct links with A elts; ground truth associated with these
 # are used to check the sampler later
+# this is basically the matches between 240 file A rows and 1200 file B rows that the model knows as true, while 40 are matched
 numKnown = 200
 
 # In checkAlgo: one random employee count per row (single scalar).
-# Here: each row gets a 50-column state employment matrix (many cells zeroed), then a total.
+# Here: each of 1200 File B rows (allRecB+numKnown) gets a 50-column state employment vector (many cells zeroed), then a total.
 # rgamma(...): draw continuous gamma values; round() turns them into integer headcounts.
 # matrix(..., nrow, ncol): reshape the long vector into (allRecB+numKnown) rows × 50 states.
 numEmpPerState = matrix(round(rgamma((allRecB+numKnown)*50,100,1.5)),
@@ -33,11 +34,9 @@ numEmpPerState = numEmpPerState*numEmp0  # elementwise: keep count only where ma
 numEmpTot = apply(numEmpPerState,1,sum)
 
 # Build file B in one step: name + 50 state columns + total (unlike checkAlgo's cbind of name+count).
-# sample(..., replace=FALSE): draw distinct institution names, no repeats.
-randSelectB = sample(namesFile$Institutions, allRecB + numKnown,replace = FALSE)
-FileB = data.frame(randSelectB,numEmpPerState,numEmpTot)
+randSelectB = sample(namesFile$Institutions, allRecB + numKnown,replace = FALSE) # sample 1200 institution names
+FileB = data.frame(randSelectB,numEmpPerState,numEmpTot) # build fileB as dataframe of name, employee per state, total
 # Row indices in B that are copied into A (true links for evaluation); no replacement
-# Note: spelled whicInA (missing 'h') throughout this script - keep consistent with that name.
 whicInA = sample(1:allRecB,allRecA,replace=FALSE)
 # File A = those B rows plus the numKnown planted link rows at the end of B
 FileA = FileB[c(whicInA,(allRecB+1):(allRecB+numKnown)),]
@@ -113,12 +112,14 @@ EqualMat[which(distMatrix < 0.9)] = 0
 # Assign each A-row to a "company" group (same idea as checkAlgo).
 # Companies can have multiple EINs; employment is later aggregated within group.
 numGroups = (allRecA+numKnown)/2  # half as many groups as institutions to match
-sameGroup = sample(1:numGroups,allRecA+numKnown, replace = TRUE)  # group label per A-row
+sameGroup = sample(1:numGroups,allRecA+numKnown, replace = TRUE)  # group label per A-row sampled from numGroups options
 numGroups = length(unique(sameGroup))  # re-init: sampler might skip some group ids
 # ..this is tacky but the point is to know the actual number of groups and indices assigned
 
-# For each of the 50 state columns (FileA cols 2..51): aggregate employment by company,
+# For each of the 50 state columns (FileA cols 2..51 i.e. state emp cols): aggregate employment by company
+# such that employment # in a state is the sum for that entire company (group) in that state,
 # then add synthetic noise / zero-pattern flips so A's state pattern is not a perfect copy of B.
+# ex. sometimes employee count made 0 in that state, or nonzero employee count make 1 or 2.
 # jj indexes columns: 2 = first state, ..., 51 = 50th state.
 for(jj in 2:51)
 {
@@ -153,7 +154,7 @@ for(jj in 2:51)
 }
 
 # Column 52 = row sum of the 50 (possibly noisy) state columns = enterprise total on A
-FileA[,52] = apply(FileA[,2:51],1,sum)
+FileA[,52] = apply(FileA[,2:51],1,sum) # (updating total after the synthetic errors)
   
 # Binary presence/absence matrices for likelihood of state patterns later.
 # +(condition) coerces TRUE/FALSE to 1/0.
@@ -162,15 +163,18 @@ FileAIsNZero = +(!(FileA[,2:51] == 0))   # 1 where A reports nonzero
 FileBIsZero = +(FileB[,2:51] == 0)
 FileBIsNZero = +(!(FileB[,2:51] == 0))
 
-# Per-company (enterprise) total employment on A: one unique value per group label.
+# Per-company (enterprise, group) total employment on A: one unique value per group label.
 # tapply(..., unique) because every establishment in a group was given the same company total.
-totalEmpA = tapply(FileA$numEmpTot, sameGroup, unique)
+totalEmpA = tapply(FileA$numEmpTot, sameGroup, unique) # employees per group/company
 
-# Helper: for one enterprise (entNum), sum B employment linked to that enterprise's establishments.
+# Helper: for one enterprise of group idx (entNum), sum B employment linked to that enterprise's establishments.
 # vectEmp = employment vector (e.g. FileB$numEmpTot); permutUse = current A→B matching.
 sumTotalLinked = function(entNum, vectEmp, groupIndex, permutUse)
 {
   whichEstab = which(groupIndex == entNum)  # A-row indices belonging to this enterprise
+  # permutUse[whichEstab] gets B rows matching the A-rows of this enterprise
+  # vectEmp gets their employment counts and sum sums them up.
+  # to get: sum of employees linked to rows in B associated with a given enterprise entNum
   return(sum(vectEmp[permutUse[whichEstab]]))  # sum B totals at the matched B indices
 }
 
