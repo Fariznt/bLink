@@ -8,6 +8,16 @@ library(betareg)      # beta regression utilities (loaded alongside rstanarm)
 namesFile = read.csv("Gov Orgs ONS.csv", header = TRUE)
 namesFile$Institutions = stringr::str_conv(namesFile$Institutions, "UTF-8")
 
+# --- Run label -------------------------------------------------------------
+# Free-text note describing what this run is, saved into the run folder so runs
+# stay identifiable months later. Edit the string here, or override per-run
+# without touching the file:
+#   CHECKALGO_RUN_LABEL="name signal only" Rscript checkAlgoMult.r
+# (an env var is used rather than a plain variable because rm(list=ls()) above
+#  wipes anything pre-set in the session).
+runLabel = Sys.getenv("CHECKALGO_RUN_LABEL",
+                      "fully corrected, including data generation")
+
 # Simulation size: file A (FDI), establishments to match
 allRecA = 40
 # Simulation size: file B (QCEW), candidate pool (first allRecB rows only/incorrect ones)
@@ -42,52 +52,64 @@ whicInA = sample(1:allRecB,allRecA,replace=FALSE)
 FileA = FileB[c(whicInA,(allRecB+1):(allRecB+numKnown)),]
 
 
-# In checkAlgo: always uses the same mild typo rates on every name.
-# Here: each name tosses a coin (rbinom) - polarity below controls mild vs harsher typo rates.
+# In checkAlgo: always uses the same typo rates on every name.
+# Here: each name tosses a coin (rbinom) choosing a HARSH or a MILD per-character typo rate.
+#
+# Which branch is which, measured on 500 real names from the CSV:
+#   c(0.9, 0.05, 0.05)                 -> 10% of chars corrupted; ~92% of names altered, mean sim 0.80. HARSH
+#   c(0.96, 0.02, 0.02)                ->  4% of chars corrupted.                                       MILD
+#   c(1-2*0.02^nchar, 0.02^nchar, ...) ->  0 of 500 names altered at real name lengths.   NO-OP (orig bug)
+#
+# whichChange = rbinom(1,1,0.8) is 1 w.p. 0.8 and 0 w.p. 0.2, so `if(whichChange==0)` routes
+# 20% of names to the harsh branch and 80% to the else branch. That polarity is CORRECT and
+# already encodes "small errors are likelier". The original's real defect was that its else
+# branch used 0.02^nchar (~1e-51 for a 30-char name), so 80% of names came out completely
+# pristine instead of mildly corrupted -- see the else branch below.
 # Perturb File A names character-by-character (random typo or deletion) to mimic noisy reporting
 for(i in 1:(allRecA+numKnown))
 {
   newName = FileA[i,1]  # column 1 is the institution name
-  # Coin flip: 1 with probability 0.8, else 0. Which branch is "mild" depends on polarity below.
+  # Coin flip: 1 w.p. 0.8 -> mild else-branch; 0 w.p. 0.2 -> harsh if-branch.
   whichChange = rbinom(1,1,0.8)
 
-  # ORIGINAL polarity (active): whichChange==0 -> mild. With p=0.8 this sends ~80% to harsh.
-  # Flip by commenting this block and uncommenting the whichChange==1 block below.
+  # Polarity unchanged from the original: ==0 fires 20% of the time -> harsh branch.
   if(whichChange==0)
-  # CORRECTED polarity (commented): whichChange==1 -> mild (~80% mild / ~20% harsh).
-  # if(whichChange==1)
   {
-    # Mild rates: per character, 1 = leave as-is, 2 = replace with random letter, 3 = delete
+    # HARSH rates: per character, 1 = leave as-is, 2 = replace with random letter, 3 = delete.
+    # 10% of characters corrupted -> ~3 bad chars in a 30-char name.
     whichToDo = sample(1:3,nchar(newName),prob=c(0.9,0.05,0.05),replace=TRUE)
     for(j in which(whichToDo==2))  # which(): indices where condition is TRUE
     {
       substr(newName, j, j) = sample(letters,1,replace=TRUE)  # sample 1 random letter at index j
     }
     
-    # ORIGINAL deletion order (active): left-to-right; later indices shift after each delete.
-    # Flip by commenting this and uncommenting decreasing=TRUE below.
-    for(j in sort(which(whichToDo==3),decreasing=FALSE))
-    # CORRECTED: delete right-to-left so indices stay valid (same as checkAlgo).
-    # for(j in sort(which(whichToDo==3),decreasing=TRUE))
+    # CORRECTED deletion order (active): right-to-left, so indices stay valid (same as checkAlgo).
+    for(j in sort(which(whichToDo==3),decreasing=TRUE))
+    # ORIGINAL (commented): left-to-right; each delete shifts every later index left by one,
+    # so subsequent deletes hit the wrong character (or fall off the end and do nothing).
+    # for(j in sort(which(whichToDo==3),decreasing=FALSE))
     {
       # paste(left, right, sep=""): glue the parts around the deleted character
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
   } else{
-    # Harsher rates: replace/delete probability scales with name length via 0.02^(nchar)
-    # Longer names → tiny typo probs; shorter names → relatively harsher noise.
-    whichToDo = sample(1:3,nchar(newName),prob=c((1-2*0.02^(nchar(newName))),0.02^(nchar(newName)),
-                                                 0.02^(nchar(newName))),replace=TRUE)
+    # CORRECTED mild rates (active): flat 2% substitute / 2% delete per character.
+    whichToDo = sample(1:3,nchar(newName),prob=c(0.96,0.02,0.02),replace=TRUE)
+    # ORIGINAL (commented): 0.02^nchar is ~1e-51 for a 30-char name, so this branch was a
+    # no-op -- 0 of 500 test names were altered, leaving 80% of File A pristine. This, not
+    # the polarity, is the real data-generation bug.
+    # whichToDo = sample(1:3,nchar(newName),prob=c((1-2*0.02^(nchar(newName))),0.02^(nchar(newName)),
+    #                                              0.02^(nchar(newName))),replace=TRUE)
     for(j in which(whichToDo==2))
     {
       substr(newName, j, j) = sample(letters,1,replace=TRUE)
     }
     
-    # ORIGINAL deletion order (active): left-to-right; later indices shift after each delete.
-    # Flip by commenting this and uncommenting decreasing=TRUE below.
-    for(j in sort(which(whichToDo==3),decreasing=FALSE))
-    # CORRECTED: delete right-to-left so indices stay valid.
-    # for(j in sort(which(whichToDo==3),decreasing=TRUE))
+    # CORRECTED deletion order (active): right-to-left, so indices stay valid.
+    for(j in sort(which(whichToDo==3),decreasing=TRUE))
+    # ORIGINAL (commented): left-to-right; each delete shifts every later index left by one,
+    # so subsequent deletes hit the wrong character (or fall off the end and do nothing).
+    # for(j in sort(which(whichToDo==3),decreasing=FALSE))
     {
       newName = paste(substr(newName, 1, j-1), substr(newName, j+1, nchar(newName)),sep="")
     }
@@ -549,6 +571,7 @@ simTrue = distMatrix[cbind(1:allRecA, whicInA)]
 
 # Pack scalar + per-row metrics into a named list for console print and RDS save
 summaryStats = list(
+  runLabel = runLabel,
   nA = allRecA,
   nB = allRecB,
   numKnown = numKnown,
@@ -574,7 +597,8 @@ summaryStats = list(
     simTrueMatch = simTrue
   )
 )
-cat("\n=== Match evaluation (added) ===\n")  # cat(): print strings to console
+cat("\n=== Match evaluation (added) ===\n")
+cat(sprintf("Run label: %s\n", runLabel))  # cat(): print strings to console
 cat(sprintf("Mode match accuracy: %d / %d (%.1f%%)\n",
             summaryStats$nCorrect, allRecA, 100 * matchAccuracy))
 cat(sprintf("Mean posterior P(true match): %.3f\n", summaryStats$meanPostProbTrue))
@@ -604,6 +628,7 @@ checkKnown = distMatrix[cbind((allRecA + 1):(allRecA + numKnown),
 # Bundle everything needed to recompute stats later without re-running MCMC
 rawData = list(
   config = list(
+    runLabel = runLabel,
     allRecA = allRecA,
     allRecB = allRecB,
     numKnown = numKnown,
@@ -649,19 +674,21 @@ densityTitle = sprintf("checkAlgoMult run_%03d: name similarity (black=bestMatch
                        nextRun)
 # png(...); plot...; dev.off(): write plot to a PNG file instead of the screen
 png(file.path(runDir, "density_best_vs_true.png"), width = 800, height = 600)
-plot(density(simBest), main = densityTitle)
+plot(density(simBest), main = densityTitle, sub = runLabel)
 lines(density(simTrue), col = "red")
 dev.off()
 
 # Convenience copy at repo root (overwritten each run)
 png("checkAlgoMultResults.png", width = 800, height = 600)
-plot(density(simBest), main = densityTitle)
+plot(density(simBest), main = densityTitle, sub = runLabel)
 lines(density(simTrue), col = "red")
 dev.off()
 
 # Plain-text summary: capture.output(print(...)) turns printed table into character lines
 summaryLines = c(
   sprintf("run: %03d", nextRun),
+  sprintf("label: %s", runLabel),
+  sprintf("timestamp: %s", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
   sprintf("allRecA=%d allRecB=%d numKnown=%d numMCMC=%d MhSteps=%d",
           allRecA, allRecB, numKnown, numMCMC, MhSteps),
   sprintf("mode_match_accuracy: %d / %d (%.4f)",
@@ -676,10 +703,12 @@ summaryLines = c(
   "per-row:",
   capture.output(print(summaryStats$perRow, row.names = FALSE))
 )
+writeLines(runLabel, file.path(runDir, "label.txt"))
 writeLines(summaryLines, file.path(runDir, "summary.txt"))
 write.csv(summaryStats$perRow, file.path(runDir, "per_row.csv"), row.names = FALSE)
 
 cat(sprintf("\nSaved run artifacts to %s\n", runDir))
+cat("  label.txt        \u2014 free-text description of this run's configuration\n")
 cat("  raw.rds          — full inputs/chains for post-hoc stats without re-running MCMC\n")
 cat("  summary.rds/txt  — match evaluation summaries\n")
 cat("  per_row.csv      — per-establishment accuracy table\n")
