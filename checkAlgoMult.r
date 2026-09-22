@@ -190,11 +190,19 @@ for(i in unique(sameGroup))
 }
 # 100 columns: first 50 = zero flags, next 50 = nonzero flags (for agreement scoring)
 empInStateAll = cbind(empInStateZero,empInStateNZero)
+# this is essentially a row-reordered cbind(FileAIsZero, FileAIsNZero) to have first 50 be all zero flags
+# + for groups rather than establishments (deduplication of same-groups)
 
-# Helper: for one enterprise under a proposed matching, OR together the B establishments'
-# state presence — enterprise has state s nonzero if ANY linked B row is nonzero in s.
+# For one enterprise, it looks up which B-file establishments are currently matched (via permutUse) 
+# to that enterprise's A-rows and OR's their zero/nonzero flags together to produce the enterprise's 
+# implied 50-state zero/nonzero pattern under the current matching.
+
+# Given an enterprise id entNum and a matching permutUse, report which of the 50 states
+# the enterprise's currently-linked B-establishments have nonzero (vs. zero) employment in
 empInStateLinked = function(entNum, matEmpZero, matEmpNZero, groupIndex, permutUse)
 {
+  # entNum: enterprise idx, matEmpZero: fileXIsZero - establishment level matrix of zero flags,
+  # .., groupIndex
   entVal = which(groupIndex == entNum)
   indexEmp = permutUse[entVal]           # B indices currently linked to this enterprise's A rows
   indexEmp = indexEmp[!is.na(indexEmp)]  # drop unmatched slots
