@@ -1,0 +1,73 @@
+# Bayesian record linkage
+
+The [linkage sampler](linkage/engine.py) uses Python and NumPy. Numba compiles the model callbacks. The sampler assigns every A row to a distinct B row. Give copies of a record the same group label to score all of its links together.
+
+## Getting started
+
+From the repository root, install the package with Python 3.10 or newer.
+
+```sh
+python -m venv .venv
+.venv/bin/python -m pip install -e .
+```
+
+## Run the examples
+
+Each command reads a prepared CSV and prints its predictions alongside the held-out answers.
+
+```sh
+.venv/bin/python -m examples.synthetic_simple
+.venv/bin/python -m examples.gov_orgs_ons
+.venv/bin/python -m examples.gov_orgs_ons_score_row
+.venv/bin/python -m examples.gov_orgs_ons_update_params
+.venv/bin/python -m examples.gov_orgs_ons_both
+```
+
+The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The four ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. Only the optional callbacks differ. They default to 4,000 iterations. Append `--iterations 400` for a shorter run.
+
+[Gov Orgs ONS.csv](examples/Gov%20Orgs%20ONS.csv) supplies the institution names. Employment, group membership, errors and links are simulated. The two [experimental CSVs](examples/data/) are included. To regenerate both, run `.venv/bin/python -m examples.prepare_data`. The [preparation script](examples/prepare_data.py) keeps known links in `known_b` and evaluation labels in `true_b`. A value of `-1` excludes a row from that role.
+
+[Testing instructions](tests/README.md) cover unit tests, end-to-end example tests and comparisons against saved R runs. Only the R comparisons require `Rscript`.
+
+## A single numeric signal
+
+Here the measurement on A differs from its partner on B by an unknown offset plus standard normal noise. The prior on the offset is standard normal. The sampler learns the offset along with the links.
+
+```python
+import numpy as np
+from numba import njit
+from linkage import link
+
+@njit
+def loglik(a_rows, b_rows, theta, data):
+    """Log likelihood of one pair, up to a constant."""
+    first, second = data
+    residual = first[a_rows[0]] - second[b_rows[0]] - theta[0]
+    return -0.5 * residual**2
+
+@njit
+def log_prior(theta):
+    """Log prior on the measurement offset."""
+    return -0.5 * theta[0]**2
+
+data = (np.array([21., 9.]), np.array([8., 30., 20.]))
+result = link(loglik, log_prior, data, n_a=2, n_b=3, theta0=[0.],
+              n_iter=500, n_chains=2, seed=7)
+rows, probability = result.best_links(burn_in=100)
+print(rows, probability)
+```
+
+Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an unknown link. Each chain starts from a random assignment of the unknown rows. Each iteration stores the links and parameters after both updates. `result.links` and `result.theta` have dimensions (chains, iterations, rows or parameters).
+
+`best_links` pools the retained samples from each chain. Its probabilities are the observed frequencies of the per-row modes. Two rows can have the same marginal mode even though every sampled assignment is one-to-one. Choose an individual sampled assignment when you need a joint draw.
+
+## How the sampler works
+
+- [Link step](linkage/engine.py) — With spare B rows, release one unknown link at a time. Draw from all available B rows, including the old partner. An optional `score_row` callback can fill every candidate score in one call.
+- **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
+- **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
+- [Parameter step](linkage/_slice.py) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. The initial slice interval has width one, with up to 99 additional steps split randomly between the ends.
+- [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
+- [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks. Set `NUMBA_DISABLE_JIT=1` before starting Python to debug the same functions without compilation.
+
+The engine expects callbacks to leave their inputs unchanged except for `score_row`'s output and `update_params`'s parameter vector. Return `-np.inf` from `log_prior` to exclude invalid parameter values before scoring. Leave at least one feasible candidate for every link update. Keep model arrays consistent with the declared row counts because compiled code can omit bounds checks.

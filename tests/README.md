@@ -1,0 +1,67 @@
+# Record linkage tests
+
+Run these commands from the repository root after [installing the package](../README.md).
+
+```sh
+# Unit tests for individual components
+.venv/bin/python -m unittest discover -s tests/unit -v
+
+# Integration tests that run all five Python examples
+.venv/bin/python -m unittest discover -s tests/integration -v
+
+# Reference comparisons using saved R inputs
+.venv/bin/python -m unittest discover -s tests/reference -v
+
+# All three suites
+.venv/bin/python -m unittest discover -v
+```
+
+## Unit tests
+
+- [Engine](unit/test_engine.py) checks the link probabilities against small problems with known answers, including both swap methods. It also checks the parameter sampler, input validation and seeded chains.
+- [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
+- [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores.
+- [Distributions](unit/test_distributions.py) checks log densities and probability masses.
+- [Model](unit/test_model.py) checks the likelihood against a hand calculation and exercises all four combinations of the optional scoring and parameter callbacks.
+
+## Example integration tests
+
+[Five tests](integration/test_examples.py) launch the [examples](../README.md#run-the-examples) as Python subprocesses and read their printed accuracy summaries. Every ONS run uses the same 240 A rows, 1,200 B rows, 200 fixed links and seed 1. The tests run 400 iterations and discard 200. Synthetic measurements use two chains of 500 iterations with 100 discarded per chain.
+
+| Module | `score_row` | `update_params` | Minimum correct | Minimum mean P(true) |
+| --- | --- | --- | ---: | ---: |
+| `gov_orgs_ons` | No | No | 38/40 | 0.95 |
+| `gov_orgs_ons_score_row` | Yes | No | 38/40 | 0.95 |
+| `gov_orgs_ons_update_params` | No | Yes | 38/40 | 0.95 |
+| `gov_orgs_ons_both` | Yes | Yes | 38/40 | 0.95 |
+| `synthetic_simple` | No | No | 11/12 | 0.90 |
+
+## R reference comparisons
+
+These tests isolate the sampler by supplying the same input matrices to Python that the R model used. They use the default single-row sweep with `within_group_swaps=False`. The four ONS examples load a separately generated CSV and enable within-group swaps.
+
+[The link recovery tests](reference/test_check_algo_mult.py) use a [base R reader](reference/read_run.R) to extract observations from `raw.rds`. The reader requires `Rscript` on the path. The reader exports the similarity and exact-name matrices, employment totals, presence flags and group labels. It identifies the fixed links from the dataset dimensions. It returns the hidden B indices separately for evaluation. Base R is sufficient.
+
+Both runs have 240 A rows, 1,200 B rows and 50 states. The fixed 200 links inform the model and are excluded from both metrics. Each new chain starts from random unknown links with seed 1. The test checks that all 200 known links stay fixed, that every assignment is one-to-one and in range, and that all 105 parameters move.
+
+- **Mode accuracy** counts how often the most frequently sampled partner is the planted partner across the 40 unknown rows. The minimum is **38/40**, one fewer correct link than either R reference.
+- **Mean P(true)** averages the fraction of retained draws that visit the planted partner for each unknown row. The minimum is **0.95**, allowing roughly one row's worth of posterior mass below the lower R reference. A confidently wrong mode contributes very little to this metric.
+
+The Python sampler runs 4,000 sweeps and discards the first 2,000. R saved the initial state in column 1 and kept columns 2,000 through 4,000 inclusive. Python starts from fixed parameters and uses slice sampling for the two name coefficients. The R model estimates the name coefficients with Stan at each iteration. The tests compare recovery on the same inputs across these differences. They do not establish posterior convergence.
+
+### Reference results
+
+These results used Python 3.14.10, NumPy 2.5.5 and Numba 0.68.1.
+
+| Dataset | Python correct | R correct | Python mean P(true) | R mean P(true) |
+| --- | ---: | ---: | ---: | ---: |
+| [010, two true partners outside the top five by name](../research-prototype-files/checkAlgoMult_runs/run_010/summary.txt) | 39/40 | 39/40 | 0.9736 | 0.9833 |
+| [011, all true partners ranked first by name](../research-prototype-files/checkAlgoMult_runs/run_011/summary.txt) | 39/40 | 39/40 | 0.9750 | 0.9750 |
+
+On run 010, the true partners of A rows 5 and 32 ranked 20th and 10th by name similarity (R row numbering). The Python model held both true links in all 2,000 retained draws. Both implementations missed row 6. The separate synthetic test recovered 12/12 links.
+
+### Why name precision differs
+
+The Python model uses a normal prior with mean 4.7 and standard deviation 0.5, truncated to positive precision values. The rstanarm 2.32.2 model (`stan/continuous.stan`, lines 118–139 and 281–286) uses a nonnegative standard normal draw for the auxiliary parameter before applying the scale and location. This gives `phi = 4.7 + 0.5 * abs(Z)` for standard normal Z. The saved run 010 precision draws after burn-in all lie above 4.7.
+
+The mean precision was 3.550 in Python and 4.791 in R. As a diagnostic, holding the saved run 010 modal links fixed and numerically integrating the beta likelihood times the two priors gave means of 3.552 and 4.784 respectively. The calculation used a midpoint grid with spacing 0.005 over logit values from 1 to 3.3 and precision from the corresponding lower bound to 8. The linkage thresholds concern recovery of hidden partners, so parameter equality is outside their scope.

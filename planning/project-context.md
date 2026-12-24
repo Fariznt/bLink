@@ -1,6 +1,6 @@
 This file is written for an agent by the human dev. Don't edit it.
 
-# social and task 
+# social and task context
 An applied math professor gave me the original code for checkAlgoMult.r. It is intended to be code for multi-signal bayesian record linkage hard coded towards a specific application at BLS (matching companies and subsidiaries). It was my job to understand it, to make corrections so that it actually started working, and to generalize the techniques to a more general and performant (i.e. we will eventually write systems level code after finalizing algorithm) mutli-signal bayesian record linkage package.
 So essentially an engine that would be able to do the same function as the script. Provided the correct inputs, but also work with other inputs as well. Such as different likelihoods and different signals.
 My primary underlying goal is learning a handful of high-performance tricks and mainly get a cheap resume boost for writing high performance code for BLS!
@@ -36,8 +36,8 @@ some key decisions
 # stages plan
 1. correct code
 2. design interface / needs
-{ we are here }
 3. Make MVP that can match matching accuracy or other metric with the prototype script (so we know it "works") for an input that creates equivalency, as defined by @planning/interface. This is the compiled user-defined liklihood with numba, and a core engine in python (numpy)
+{ we are here }
 4. performance profiling (this, plus one version where njit decorator is removed, so we can see result of compiled user-defined likelihood with respect to a python baseline)
 5. migrate core to C core with bindings to the python (sampler loops move to C, call the compiled likelihood through function pointer)
 6. performance profiling
@@ -50,3 +50,12 @@ some key decisions
 *for performance profiling, it would be good to test workload with and without the optional score_row and update params stuff. without is more realistic for future uses of this package, whereas having update params is more direct comparison with the original prototype script in R.
 
 idea: will have a nice story to tell by the end, with measured performance upgrades from each technique/optimization
+
+# verification
+for now, just consider:
+- workload 1: meeting a reasonable correctness metric threshold for the example workload we are dealing with (i.e. matching what we've seen in the more recent / better checkAlgoMult runs we have saved in @research-prototype-files/checkAlgoMult_runs/ )
+- workload 2: meeting a reasonable correctness threshold for a simple 1-1 matching on synthetic workload with less parameters etc.
+
+performance profiling on both workloads. #2 will be useful to see more engine overhead, #1 will split into 1a, 1b, 1c, 1d for with/without score_row and update_params inputs
+
+we'll add more later.
