@@ -41,11 +41,10 @@ some key decisions
 4. performance profiling (this, plus one version where njit decorator is removed, so we can see result of compiled user-defined likelihood with respect to a python baseline)
 5. migrate core to C core with bindings to the python (sampler loops move to C, call the compiled likelihood through function pointer)
 6. performance profiling
-7. Algorithmic optimizations, starting with parameter-only values computed once per round instead (profiling in between, but ill count this as one for the "story")
+7. Algorithmic optimizations, starting with parameter-only values computed once per round instead, maybe specified slice widths, candidate restriction (profiling in between, but ill count this as one for the "story")
 8. performance profiling
 9. parallism optimizations
 10. performance profiling
-11. helpers to generate various data objects that are in the data tuple passed to the linkage function (e.g. generating string similarity matrix), at some point
 
 *for performance profiling, it would be good to test workload with and without the optional score_row and update params stuff. without is more realistic for future uses of this package, whereas having update params is more direct comparison with the original prototype script in R.
 

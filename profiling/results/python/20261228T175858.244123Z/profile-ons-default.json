@@ -1,0 +1,101 @@
+{
+  "name": "python",
+  "metadata": {
+    "utc": "2026-12-28T17:58:58.231919+00:00",
+    "commit": "95f0a3aa673d80d1fb0025fa1396cce6a3b48b89",
+    "git_status": "M  README.md\nM  examples/synthetic_simple.py\nM  planning/later.md\nM  planning/project-context.md\nAM profiling/README.md\nA  profiling/__init__.py\nAM profiling/benchmark.py\nAM profiling/check_algo_mult.R\nA  profiling/profile_engine.py\nAM profiling/run_link.py\nM  profiling/summary.md\nAM profiling/workloads.py",
+    "platform": "Linux-7.3.7-200.fc44.x86_64-x86_64-with-glibc2.43",
+    "cpu": "AMD Ryzen 9 8945HS w/ Radeon 780M Graphics",
+    "logical_cpus": 16,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "python": "3.14.10",
+    "numpy": "2.5.5",
+    "numba": "0.68.1",
+    "environment": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMBA_NUM_THREADS": "1",
+      "STAN_NUM_THREADS": "1",
+      "BLIS_NUM_THREADS": "1",
+      "CC": null,
+      "CFLAGS": null,
+      "CXXFLAGS": null
+    },
+    "command": [
+      ".venv/bin/python",
+      "-m",
+      "profiling.benchmark",
+      "python",
+      "--profile"
+    ]
+  },
+  "config": {
+    "score_row": false,
+    "update_params": false,
+    "iterations": 10,
+    "chains": 1,
+    "seed": 1,
+    "burn_in": 5,
+    "ons_name_start": {
+      "seed": 1,
+      "intercept": 2.296314545208414,
+      "precision": 4.918396562407691,
+      "p_exact": 0.7206652587112184
+    },
+    "case": "ons-default",
+    "arrays": "gov_orgs_ons.npz",
+    "within_group_swaps": false,
+    "csv": "examples/data/gov_orgs_ons.csv",
+    "csv_sha256": "3196f1a72936dd4ba2c902edead4c6ea4c8cb653eeae3c3311229ff68262c9fd",
+    "inputs_sha256": "980f607407581fef0370313833566a1f31f624b37c4dd295f55236c511218212",
+    "backend": "python",
+    "mode": "profile",
+    "repeats": 1
+  },
+  "jit_disabled": true,
+  "runs": [
+    {
+      "link_sampling_s": 28.694593238,
+      "swap_sampling_s": 0.0,
+      "parameter_sampling_s": 42.460918274,
+      "name_model_s": 1.020081967,
+      "initialization_s": 0.000461297,
+      "other_s": 0.000157727,
+      "total_s": 71.156130536,
+      "counters": {
+        "candidate_scores": 384400,
+        "loglik_calls": 992053,
+        "score_row_calls": 0,
+        "slice_draws": 1050,
+        "density_evaluations": 8658,
+        "evaluations_per_slice": 8.245714285714286
+      },
+      "correct": 39,
+      "evaluated": 40,
+      "mean_p_true": 0.975
+    }
+  ],
+  "first_call_s": 6.179970858,
+  "first_call_iterations": 1,
+  "median_s": 71.156130536,
+  "mad_s": 0.0,
+  "ms_per_chain_iteration": 7115.613053600001
+}

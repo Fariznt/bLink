@@ -29,6 +29,8 @@ The [synthetic example](examples/synthetic_simple.py) estimates a shared offset 
 
 [Testing instructions](tests/README.md) cover unit tests, end-to-end example tests and comparisons against saved R runs. Only the R comparisons require `Rscript`.
 
+The [profiling guide](profiling/README.md) describes how to time the five examples and compare the package with the sampler in `checkAlgoMult.r`.
+
 ## A single numeric signal
 
 Here the measurement on A differs from its partner on B by an unknown offset plus standard normal noise. The prior on the offset is standard normal. The sampler learns the offset along with the links.

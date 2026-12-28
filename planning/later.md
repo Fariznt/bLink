@@ -1,9 +1,9 @@
 # Interface additions deferred past the MVP
 
 Speed (human: this is stuff i didnt read and understand fully but would want to look at later most MVP; has been pruned for obviously stupid stuff)
-- A way to compute values once per `theta` instead of inside each candidate score. The example's `score_row` still recomputes `log(theta[...])` for every candidate. The 5.1x figure was measured against the older per-candidate `loglik` path, not against this baseline.
+- A way to compute values once per `theta` instead of inside each candidate score. The example's `score_row` still recomputes `log(theta[...])` for every candidate. The 5.1x figure was measured against the older per-candidate `loglik` path, not against this baseline. (just caching during scoring)
 - Chains run on threads.
-- Slice width per parameter. The throwaway test used 1.0 for all and needed about 8 likelihood evaluations per parameter.
+- Slice width per parameter. The throwaway test used 1.0 for all and needed about 8 likelihood evaluations per parameter.  (optional array passed as arg)
 - Candidate restriction, so data and scoring need not cover every A-B pair.
 - Option to store fewer iterations, for large `n_a`.
 - Ship a small-matrix helper (solve / Cholesky written as plain loops) for likelihoods that need matrix algebra, e.g. several numeric fields with correlated errors. Reason: calling `np.linalg` inside `loglik` tested about 50x slower than the hand-written version for a 3x3 and did not scale on threads.

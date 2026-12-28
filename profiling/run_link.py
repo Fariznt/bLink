@@ -1,0 +1,120 @@
+"""Isolated Python worker. The parent selects JIT mode before imports."""
+
+import json
+from pathlib import Path
+import sys
+from time import perf_counter_ns
+
+import numba
+import numpy as np
+
+from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
+from linkage import link
+from .workloads import SYNTHETIC
+
+
+def inputs(config, path):
+    """Return link arguments and evaluation labels from the prepared arrays.
+
+    Parameters
+    ----------
+    config : dict
+        Workload settings from the benchmark driver.
+    path : Path
+        Temporary NumPy archive containing the selected dataset.
+    """
+    options = dict(n_iter=config["iterations"], n_chains=config["chains"],
+                   seed=config["seed"])
+    with np.load(path) as arrays:
+        if config["case"] == SYNTHETIC:
+            a, b = arrays["a"], arrays["b"]
+            options.update(loglik=synthetic.loglik, log_prior=synthetic.log_prior,
+                           data=(a, b), n_a=len(a), n_b=len(b), theta0=[0.0])
+        else:
+            data = tuple(arrays[f"arr_{i}"] for i in range(6))
+            # The model takes the intercept on the logit scale. Keep the
+            # example's employment and state parameters unchanged.
+            start = config["ons_name_start"]
+            theta0 = ons.THETA0.copy()
+            theta0[:3] = start["intercept"], start["precision"], start["p_exact"]
+            options.update(loglik=ons.loglik, log_prior=ons.log_prior, data=data,
+                           n_a=len(data[2]), n_b=len(data[3]), theta0=theta0,
+                           groups=arrays["groups"], known_links=arrays["known"],
+                           score_row=ons.score_row if config["score_row"] else None,
+                           update_params=ons.update_params if config["update_params"] else None)
+        return options, arrays["truth"]
+
+
+def grade(result, options, truth, burn_in):
+    """Check all sampled assignments and grade only held-out rows after burn-in.
+
+    Parameters
+    ----------
+    result : LinkResult
+        Samples from one complete call.
+    options : dict
+        Link arguments including dimensions and any fixed links.
+    truth : ndarray
+        Zero-based true partners or -1 for rows excluded from evaluation.
+    burn_in : int
+        Initial completed sweeps to discard per chain.
+    """
+    links = result.links
+    if links.shape != (options["n_chains"], options["n_iter"], options["n_a"]):
+        raise ValueError("Unexpected number of sampled assignments")
+    if links.min() < 0 or links.max() >= options["n_b"] or np.any(np.diff(np.sort(links)) <= 0):
+        raise ValueError("Invalid one-to-one assignment")
+    if "known_links" in options:
+        known = options["known_links"]
+        fixed = known >= 0
+        if np.any(links[:, :, fixed] != known[fixed]):
+            raise ValueError("Fixed links changed during sampling")
+    if not np.isfinite(result.theta).all():
+        raise ValueError("Nonfinite parameter draws")
+
+    rows = truth >= 0
+    best, _ = result.best_links(burn_in)
+    return {"correct": int((best[rows] == truth[rows]).sum()), "evaluated": int(rows.sum()),
+            "mean_p_true": float((links[:, burn_in:, rows] == truth[rows]).mean())}
+
+
+def main(request, response):
+    """Read a JSON request and write wall times, diagnostics and recovery metrics."""
+    config = json.loads(request.read_text())
+    disabled = bool(numba.config.DISABLE_JIT)
+    if disabled != (config["backend"] == "python"):
+        raise RuntimeError("Numba configuration differs from the requested backend")
+    kwargs, truth = inputs(config, request.parent / config["arrays"])
+    profile = config["mode"] == "profile"
+
+    # The first call uses the full benchmark budget so its cost is comparable
+    # with warm calls. Diagnostics need only one sweep to compile the callbacks.
+    warmup = dict(kwargs, n_iter=1) if profile else kwargs
+    start = perf_counter_ns()
+    first = link(**warmup)
+    first_s = (perf_counter_ns() - start) / 1e9
+    del first
+
+    runs = []
+    for _ in range(config["repeats"]):
+        if profile:
+            from .profile_engine import counters, phases
+            result, trial = phases(kwargs, config["case"] != SYNTHETIC)
+            trial["counters"] = counters(kwargs, result)
+        else:
+            # This is the complete timing boundary for the official benchmark.
+            start = perf_counter_ns()
+            result = link(**kwargs)
+            trial = {"total_s": (perf_counter_ns() - start) / 1e9}
+
+        trial.update(grade(result, kwargs, truth, config["burn_in"]))
+        runs.append(trial)
+        del result
+
+    response.write_text(json.dumps({"jit_disabled": disabled, "runs": runs,
+                                    "first_call_s": first_s,
+                                    "first_call_iterations": warmup["n_iter"]}, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main(*map(Path, sys.argv[1:]))

@@ -1,1 +1,36 @@
-Maintain a human-readable summary-like record of performance benchmarks here, beyond the formal data from profiling runs itself
+# Sampler performance
+
+AMD Ryzen 9 8945HS · Python 3.14.10 · NumPy 2.5.5 · Numba 0.68.1 · R 4.6.2 · rstanarm 2.32.2
+
+## Warm benchmarks · median ms per sweep · 5 runs · no swaps
+
+| Workload | [Python](results/python/20261228T180546.463546Z/) | [Numba](results/numba/20261228T175759.269765Z/) | Numba speedup over Python | [R](results/r/20261228T175703.597404Z/) |
+|---|---:|---:|---:|---:|
+| ONS default | 7,132.66 | 163.37 | 43.7× | — |
+| ONS batch scoring | 6,652.10 | 118.43 | 56.2× | — |
+| ONS custom updates | 3,013.46 | 72.34 | 41.7× | — |
+| ONS batch scoring + custom updates | 2,497.52 | 28.07 | 89.0× | 752.80 |
+| Synthetic | 0.348 | 0.252 | 1.38× | — |
+
+*Synthetic is an intentionally very small workload for which performance improvements within the core nested loop don't help much. This helps see overhead improvements.
+
+## ONS profiles · seconds per call · 1 chain × 10 sweeps
+
+| Workload | Profile | Total | Initialization | Links | Parameters | Name fit within parameters | Other |
+|---|---|---:|---:|---:|---:|---:|---:|
+| ONS default | [Python](results/python/20261228T175858.244123Z/profile-ons-default.json) | 71.1561 | 0.0005 | 28.6946 | 42.4609 | 1.0201 | 0.0002 |
+| ONS default | [Numba](results/numba/20261228T175836.339978Z/profile-ons-default.json) | 1.6613 | 0.0005 | 0.7128 | 0.9478 | 0.0228 | 0.0002 |
+| ONS batch scoring | [Python](results/python/20261228T175858.244123Z/profile-ons-batch-scoring.json) | 66.5197 | 0.0005 | 23.9840 | 42.5351 | 1.0179 | 0.0002 |
+| ONS batch scoring | [Numba](results/numba/20261228T175836.339978Z/profile-ons-batch-scoring.json) | 1.1854 | 0.0004 | 0.2543 | 0.9306 | 0.0229 | 0.0001 |
+| ONS custom updates | [Python](results/python/20261228T175858.244123Z/profile-ons-custom-updates.json) | 29.7582 | 0.0005 | 28.8219 | 0.9357 | 0.8719 | 0.0001 |
+| ONS custom updates | [Numba](results/numba/20261228T175836.339978Z/profile-ons-custom-updates.json) | 0.7313 | 0.0005 | 0.7082 | 0.0225 | 0.0207 | 0.0002 |
+| ONS batch scoring + custom updates | [Python](results/python/20261228T175858.244123Z/profile-ons-batch-scoring-custom-updates.json) | 25.0436 | 0.0005 | 24.0994 | 0.9436 | 0.8795 | 0.0001 |
+| ONS batch scoring + custom updates | [Numba](results/numba/20261228T175836.339978Z/profile-ons-batch-scoring-custom-updates.json) | 0.2788 | 0.0004 | 0.2579 | 0.0204 | 0.0197 | 0.0001 |
+| ONS batch scoring + custom updates | [R](results/r/20261228T175646.398989Z/profile-ons-batch-scoring-custom-updates.json) | 7.619 | 0.000 | 2.318 | 5.301 | 4.902 | 0.000 |
+
+## Synthetic profiles · seconds per call · 2 chains × 500 sweeps
+
+| Profile | Total | Initialization | Links | Parameters | Other |
+|---|---:|---:|---:|---:|---:|
+| [Python](results/python/20261228T175858.244123Z/profile-synthetic.json) | 0.3503 | 0.0002 | 0.2810 | 0.0677 | 0.0014 |
+| [Numba](results/numba/20261228T175836.339978Z/profile-synthetic.json) | 0.2546 | 0.0003 | 0.2116 | 0.0413 | 0.0013 |
