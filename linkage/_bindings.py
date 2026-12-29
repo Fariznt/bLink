@@ -23,6 +23,11 @@ class Timers(ct.Structure):
 timers = ContextVar("timers", default=None)
 
 
+class _SliceState(ct.Structure):
+    _fields_ = [("width", ct.c_double), ("expansions", ct.c_int64),
+                ("contractions", ct.c_int64), ("balanced", ct.c_int64)]
+
+
 class _Chain(ct.Structure):
     """Field order matches Chain in _sampler.c. Pointers are borrowed."""
     _fields_ = [(key, ct.c_int64) for key in (
@@ -31,14 +36,20 @@ class _Chain(ct.Structure):
         "groups", "rows", "offsets", "positions", "unknown", "swap_rows", "swap_offsets",
         "links", "partners", "candidates", "link_draws", "theta", "scores", "theta_draws",
         "available", "updated", "rng", "data", "loglik", "prior", "batch", "update",
-    )] + [("timers", ct.POINTER(Timers))]
+        "edges", "edge_offsets", "owner", "path", "seen",
+    )] + [("slices", ct.POINTER(_SliceState)), ("tune", ct.c_int64),
+          ("tuned", ct.c_int64), ("timers", ct.POINTER(Timers))]
 
 
 _spec = find_spec("linkage._sampler")
 if _spec is None:
     raise ImportError("Missing C sampler. Build the package with python -m pip install -e .")
 # CDLL releases the GIL until run_chain returns, including during model calls.
-_run = ct.CDLL(_spec.origin).run_chain
+_lib = ct.CDLL(_spec.origin)
+beta_cache = _lib.beta_cache
+beta_cache.argtypes = []
+beta_cache.restype = ct.POINTER(ct.c_double)
+_run = _lib.run_chain
 _run.argtypes = [ct.POINTER(_Chain)]
 _run.restype = ct.c_char_p
 
@@ -67,12 +78,16 @@ class Sampler:
     """Keep all shared arrays and compiled functions alive across chain calls."""
 
     def __init__(self, ids, members, positions, unknown, swap_groups, data,
-                 loglik, log_prior, score_row, update_params):
+                 loglik, log_prior, score_row, update_params, allowed):
         self.groups = np.ascontiguousarray(ids, dtype=np.int64)
         self.positions = positions
         self.unknown = np.ascontiguousarray(unknown, dtype=np.int64)
         self.rows, self.offsets = _pack(members)
         self.swap_rows, self.swap_offsets = _pack(swap_groups)
+        self.edges = None
+        if allowed is not None:
+            self.edges, self.edge_offsets = _pack(allowed)
+            self.max_degree = max(map(len, allowed))
 
         # carray expects aligned C-order storage. Keep ndim even for scalars.
         self.arrays = tuple(np.require(x, requirements=["C", "A"]) for x in data)
@@ -85,10 +100,36 @@ class Sampler:
         self.batch = _callbacks.batch(score_row, layout) if score_row is not None else None
         self.update = _callbacks.update(update_params, layout) if update_params is not None else None
 
-    def run(self, links, free, theta, rng, samples, parameters):
-        """Run one chain with private scratch space and an independent RNG."""
+    def run(self, links, free, theta, rng, samples, parameters, tune):
+        """Run one chain in C and store its link and parameter draws in place.
+
+        Parameters
+        ----------
+        links : ndarray of int, shape (n_a,)
+            Initial B partner for each A row. Updated after every link draw.
+        free : ndarray of bool, shape (n_b,)
+            True for each B row without a partner at initialization.
+        theta : ndarray of float, shape (n_params,)
+            Initial parameter values. Updated in place during sampling.
+        rng : numpy.random.Generator
+            Random number generator for this chain.
+        samples : ndarray of int, shape (n_iter, n_a)
+            Output array for the matching after each sweep.
+        parameters : ndarray of float, shape (n_iter, n_params)
+            Output array for the parameter values after each sweep.
+        tune : int
+            Maximum number of initial sweeps for adjusting slice widths.
+
+        Returns
+        -------
+        int
+            Number of initial sweeps used for tuning in this chain.
+        """
         partners = np.empty_like(links)
-        candidates = np.empty(len(free) - len(links) + 1, dtype=np.int64)
+        capacity = len(free) - len(links) + 1
+        if self.edges is not None:
+            capacity = min(capacity, self.max_degree)
+        candidates = np.empty(capacity, dtype=np.int64)
         scores = np.empty(len(candidates))
         updated = np.empty(len(theta), dtype=np.uint8)
         stats = timers.get()
@@ -108,8 +149,19 @@ class Sampler:
             data=self.data.ctypes.data, loglik=self.loglik.address, prior=self.prior.address,
             batch=self.batch.address if self.batch else None,
             update=self.update.address if self.update else None,
+            slices=(_SliceState * len(theta))(), tune=tune,
             timers=ct.pointer(stats) if stats is not None else None,
         )
+        if self.edges is not None:
+            owner = np.full(len(free), -1, dtype=np.int64)
+            owner[links] = np.arange(len(links))
+            path = np.empty_like(self.unknown)
+            seen = np.zeros(len(links), dtype=np.uint8)
+            chain.edges = self.edges.ctypes.data
+            chain.edge_offsets = self.edge_offsets.ctypes.data
+            chain.owner = owner.ctypes.data
+            chain.path = path.ctypes.data
+            chain.seen = seen.ctypes.data
         if stats is not None and not hasattr(stats, "started"):
             stats.started = perf_counter()
         error = _run(ct.byref(chain))
@@ -118,3 +170,4 @@ class Sampler:
             if "raised an exception" in message:
                 raise RuntimeError(message)
             raise ValueError(message)
+        return chain.tuned

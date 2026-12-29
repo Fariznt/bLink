@@ -13,10 +13,11 @@ def run(n_iter=4000):
     data, groups, known, truth, a, b = model.load_data()
     result = link(
         model.loglik, model.log_prior, data, len(a), len(b), model.THETA0, n_iter,
+        burn_in=n_iter // 2,
         groups=groups, known_links=known, seed=1, within_group_swaps=True,
         update_params=model.update_params,
     )
-    return result.report(truth, a, b, burn_in=n_iter // 2)
+    return result.report(truth, a, b)
 
 
 if __name__ == "__main__":

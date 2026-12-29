@@ -1,6 +1,4 @@
-# Matching engine interface (MVP)
-
-Status: design only, engine not written. The module name is a placeholder.
+# Matching engine interface
 
 The engine links every A row to exactly one B row, and no B row to more than one A row.
 
@@ -31,7 +29,7 @@ def score_row(a_rows, b_rows, pos, candidates, theta, data, out) -> None:
     # out:        float array, same length; out[k] is the log-likelihood of this record
     #             with a_rows[pos] linked to candidates[k]
     # Work on the other rows of this record does not depend on the candidate and belongs before the loop.
-    # Values that depend only on theta may still be recomputed inside the candidate loop in this baseline.
+    # Candidate order may change between calls. Always use the supplied B indices.
     # Must not modify its arguments other than out.
     # Omit to have the engine call loglik once per candidate instead.
 
@@ -58,27 +56,54 @@ result = link(
     data,              # tuple of NumPy arrays; the engine never looks inside
     n_a, n_b,          # row counts of A and B; n_b >= n_a
     theta0,            # float array (n_params,): starting parameter values, valid under log_prior
-    n_iter,            # iterations per chain
+    n_iter,            # rounds per chain, including burn-in. Each round updates links, then parameters.
     groups=None,       # int array (n_a,): A rows with the same label are copies of one record. None: no copies
     known_links=None,  # int array (n_a,): B row for A rows whose link is known and stays fixed, -1 elsewhere. None: none known
     n_chains=1,        # independent chains, each from its own random starting links
     seed=None,
     score_row=None,    # optional; see above. None: score with loglik once per candidate
     update_params=None,# optional; see above. None: slice-sample every parameter
+    within_group_swaps=False,
+    candidates=None,   # optional list of allowed B indices for each A row (for optimization/quicker run)
+    burn_in=n_iter // 2,  # skip the first half in this example. The default is n_iter // 5.
 )
 
 result.links   # int array (n_chains, n_iter, n_a): B row linked to each A row after each iteration
 result.theta   # float array (n_chains, n_iter, n_params)
 
-b_rows, prob = result.best_links(burn_in)
-# b_rows: most frequent B row per A row, over all chains, after dropping the first burn_in iterations of each
-# prob:   fraction of those iterations in which that link was held
+result.burn_in # number of initial rounds each summary skips per chain by default
+result.tuning  # smallest burn_in that skips the search range adjustments in every chain (0 if none)
+b_rows, prob = result.best_links()
+# b_rows: the most frequent B partner for each A row in the remaining rounds
+# prob:   how often that partner was chosen, as a fraction of those rounds
 ```
 
-## What one iteration does
+During burn-in, the engine can adjust the starting search range for each parameter to save time. Set `burn_in=0` in `link()` to turn this off. All rounds remain in `result.links` and `result.theta`.
 
-1. **Link step.** For each A row without a known link, in a fixed order: score every B row not linked to another A row, then draw the new link with probability proportional to `exp(score)`. If `score_row` is given, one call scores all of that row's free candidates. Otherwise the engine calls `loglik` once per candidate.
-2. **Parameter step.** If `update_params` is given, call it first. Then slice-sample each remaining `theta[i]` against `log_prior(theta)` plus the sum of `loglik` over all records, including those with known links. Computing quantities that depend only on `theta` once per iteration, instead of inside each score, is not part of this baseline.
+You can try a different `burn_in` in `report()` or `best_links()` without rerunning the sampler. Both use your choice and warn if it includes rounds when any chain was still adjusting.
+
+## Candidate restriction
+
+For example, `candidates=[[1, 3], [0], [2, 3]]` allows A0 to match B1 or B3, A1 to match B0 and A2 to match B2 or B3. Supply one nonempty sequence of zero-based B indices per A row. Repeats count once. Include each fixed partner in its own list. The engine reserves known links first, then searches for a complete assignment using augmenting paths. It raises `ValueError` if no assignment exists.
+
+The engine stores the lists as a flat array plus row offsets. These constraints apply to initialization, scoring, exchanges and saved draws. Removing an edge gives it zero posterior probability. Check how often the rule keeps the true partner on examples where you know the answer.
+
+For names, the optional pure Python helper ranks candidates by Dice similarity of sets of three-character substrings. It keeps ties and shares lists among unknown copies when given `groups`. If fewer than ten candidates overlap, the default retains all eligible B rows for that record.
+
+```python
+from linkage.preprocessing import trigram_candidates
+
+allowed = trigram_candidates(names_a, names_b, top_k=10,
+                             known_links=known, groups=groups)
+result = link(loglik, log_prior, data, len(names_a), len(names_b), theta0,
+              n_iter=1000, candidates=allowed, known_links=known, groups=groups)
+```
+
+## What happens in one round
+
+1. **Link step.** With spare B rows the sampler scores the current partner and all free eligible partners for each unknown row. It calls `score_row` once per row or `loglik` once per candidate. Draw probabilities are proportional to `exp(score)`. With equal sizes it proposes pair exchanges. Optional within-group swaps follow the ordinary moves.
+2. **Restricted moves.** If every allowed partner for a row is taken, several rows may need to exchange partners together. With candidate lists, the engine tries one such exchange per round. Every row must still receive a partner from its own list.
+3. **Parameter step.** If supplied, `update_params` runs first. The engine updates each remaining parameter in turn, holding the links and other parameters fixed. It uses `log_prior` and `loglik` for all groups, including known links.
 
 ## Usage: the checkAlgoMult.r model (one-to-many)
 
@@ -245,8 +270,10 @@ theta0 = np.concatenate([[1.3, 4.7, 0.2, 1.0, 1.0], np.full(100, 0.7)])
 known = np.full(240, -1)
 known[40:] = np.arange(1000, 1200)               # A rows 40..239 are the planted known links
 
-result = link(loglik, log_prior, data, n_a=240, n_b=1200, theta0=theta0, n_iter=4000,
+n_iter = 4000
+result = link(loglik, log_prior, data, n_a=240, n_b=1200, theta0=theta0, n_iter=n_iter,
+              burn_in=n_iter // 2,
               groups=same_group, known_links=known, seed=1,
               score_row=score_row, update_params=update_params)   # same_group: script's sameGroup
-b_rows, prob = result.best_links(burn_in=2000)
+b_rows, prob = result.best_links()
 ```

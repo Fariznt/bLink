@@ -1,43 +1,100 @@
 # Sampler performance
 
-AMD Ryzen 9 8945HS · Python 3.14.10 · NumPy 2.5.5 · Numba 0.68.1 · R 4.6.2 · rstanarm 2.32.2
+## Workload key
 
-## Warm benchmarks · median ms per sweep · 5 runs · no swaps
+ONS matches 240 A rows to 1,200 B rows using names and simulated employment. Of the 240 links, 200 are fixed and 40 are unknown. The benchmarks disable within-group swaps. The linked ONS examples enable them.
 
-| Workload | [Python](results/python/20261228T180546.463546Z/) | [Numba](results/numba/20261228T175759.269765Z/) | Numba speedup over Python | [C](results/C/20261229T045200.927450Z/) | C vs Numba | C vs Python | [R](results/r/20261228T175703.597404Z/) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| ONS default | 7,132.66 | 163.37 | 43.7× | 94.68 | 1.73× | 75.3× | — |
-| ONS batch scoring | 6,652.10 | 118.43 | 56.2× | 79.66 | 1.49× | 83.5× | — |
-| ONS custom updates | 3,013.46 | 72.34 | 41.7× | 40.44 | 1.79× | 74.5× | — |
-| ONS batch scoring + custom updates | 2,497.52 | 28.07 | 89.0× | 26.61 | 1.05× | 93.8× | 752.80 |
-| Synthetic | 0.348 | 0.252 | 1.38× | 0.00457 | 55.10× | 76.1× | — |
+| Workload | Example | What the sampler does |
+|---|---|---|
+| ONS default | [`gov_orgs_ons.py`](../examples/gov_orgs_ons.py) | Score one available B row at a time and slice-sample all 105 parameters. |
+| ONS batch scoring | [`gov_orgs_ons_score_row.py`](../examples/gov_orgs_ons_score_row.py) | Call `score_row` once per unknown A row to score all its available partners together. |
+| ONS custom updates | [`gov_orgs_ons_update_params.py`](../examples/gov_orgs_ons_update_params.py) | Use `update_params` to draw 103 parameters directly and slice-sample the two name coefficients. |
+| ONS batch scoring + custom updates | [`gov_orgs_ons_sr_up.py`](../examples/gov_orgs_ons_sr_up.py) | Use both callbacks and consider every available partner. |
+| ONS candidate restriction | [`gov_orgs_ons_restriction.py`](../examples/gov_orgs_ons_restriction.py) | Run ONS default with the ten closest names per row by trigram similarity, including ties and candidates shared by copies. |
+| ONS batch scoring + custom updates + candidate restriction | [`gov_orgs_ons_all.py`](../examples/gov_orgs_ons_all.py) | Use both callbacks with the same name-based candidate lists. |
+| Synthetic | [`synthetic_simple.py`](../examples/synthetic_simple.py) | Match 12 noisy measurements to 32 possible partners and estimate one shared offset. |
 
-Stage 6 measures the C sampler (`6e15129`) with the same Numba callbacks as Stage 4. Speedups use unrounded medians. All five workloads matched the Stage 4 Numba inputs, seeds and recovery metrics.
+## Profile key
 
-The small synthetic workload showed the largest reduction in sampler overhead. With both ONS callbacks enabled, link sampling still took 95% of the C profile, and its time barely changed from Stage 4.
+The engine profiles are cumulative, so each includes all changes from the previous profile.
+
+| Profile | Change | Commit |
+|---|---|---|
+| [R](results/r/20261228T175646.398989Z/) | Separate reference using `checkAlgoMult.r` and Stan for the name model. | `4008f49` |
+| [Python](results/python/20261228T175858.244123Z/) | Run the sampler and model functions in Python. | `a377517` |
+| [Numba](results/numba/20261228T175836.339978Z/) | Compile the model functions with Numba. Keep the sampler in Python. | `a377517` |
+| [C](results/C/20261229T045233.762958Z/) | Move the sampling loops to C and call the compiled model functions directly. | `fe644cf` |
+| [Beta cache](results/S7-1-cache/20261229T133032.865141Z/) | Reuse the constant part of `beta_logpdf` when both shape parameters match. | `fe644cf + changes` |
+| [Free B array](results/S7-2-pool/20261229T133122.643198Z/) | Maintain an array of free B rows between updates instead of scanning all B rows each time. | `fe644cf + changes` |
+| [Candidate lists](results/S7-3-candidates/20261229T133222.078009Z/) | Check each A row’s allowed B partners with Python sets and sample only from its list when supplied. | `fe644cf + changes` |
+| [Posterior reuse](results/S7-4-reuse/20261229T133327.933217Z/) | Reuse the accepted log posterior when updating the next parameter in the same sweep. | `fe644cf + changes` |
+| [Adaptive widths](results/S7-5-adaptive/20261229T185918.600000Z/) | Adjust each parameter’s initial slice width using its expansion and shrinkage counts during burn-in. | `fe644cf + changes` |
+
+## Warm benchmarks · median ms per sweep · 5 runs · speedup over the previous profile
+
+| Workload | [Python](results/python/20261228T180546.463546Z/) | [Numba](results/numba/20261228T175759.269765Z/) | [C](results/C/20261229T045200.927450Z/) | [Beta cache](results/S7-1-cache/20261229T133003.294880Z/) | [Free B array](results/S7-2-pool/20261229T133053.210534Z/) | [Candidate lists](results/S7-3-candidates/20261229T133142.823947Z/) | [Posterior reuse](results/S7-4-reuse/20261229T133250.081728Z/) | [Adaptive widths](results/S7-5-adaptive/20261229T185841.038810Z/) | [R](results/r/20261228T175703.597404Z/) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ONS default | 7,132.66 | 163.37 (43.66×) | 94.68 (1.73×) | 71.60 (1.32×) | 71.89 (1.00×) | 70.98 (1.01×) | 63.63 (1.12×) | 58.86 (1.08×) | — |
+| ONS batch scoring | 6,652.10 | 118.43 (56.17×) | 79.66 (1.49×) | 63.77 (1.25×) | 63.80 (1.00×) | 63.34 (1.01×) | 55.84 (1.13×) | 50.16 (1.11×) | — |
+| ONS custom updates | 3,013.46 | 72.34 (41.66×) | 40.44 (1.79×) | 30.70 (1.32×) | 30.94 (0.99×) | 30.98 (1.00×) | 30.92 (1.00×) | 30.68 (1.01×) | — |
+| ONS batch scoring + custom updates | 2,497.52 | 28.07 (88.98×) | 26.61 (1.05×) | 22.98 (1.16×) | 23.30 (0.99×) | 22.91 (1.02×) | 22.85 (1.00×) | 22.98 (0.99×) | 752.80 |
+| ONS candidate restriction | — | — | — | — | — | 42.81 | 35.25 (1.21×) | 31.25 (1.13×) | — |
+| ONS batch scoring + custom updates + candidate restriction | — | — | — | — | — | 2.74 | 2.71 (1.01×) | 2.64 (1.03×) | — |
+| Synthetic | 0.34763 | 0.25176 (1.38×) | 0.00457 (55.10×) | 0.00474 (0.96×) | 0.00435 (1.09×) | 0.00426 (1.02×) | 0.00457 (0.93×) | 0.00430 (1.06×) | — |
 
 ## ONS profiles · seconds per call · 1 chain × 10 sweeps
 
-| Workload | Profile | Total | Initialization | Links | Parameters | Name fit within parameters | Other |
-|---|---|---:|---:|---:|---:|---:|---:|
-| ONS default | [Python](results/python/20261228T175858.244123Z/profile-ons-default.json) | 71.1561 | 0.0005 | 28.6946 | 42.4609 | 1.0201 | 0.0002 |
-| ONS default | [Numba](results/numba/20261228T175836.339978Z/profile-ons-default.json) | 1.6613 | 0.0005 | 0.7128 | 0.9478 | 0.0228 | 0.0002 |
-| ONS default | [C](results/C/20261229T045233.762958Z/profile-ons-default.json) | 0.9161 | 0.0006 | 0.3851 | 0.5303 | 0.0129 | 0.0001 |
-| ONS batch scoring | [Python](results/python/20261228T175858.244123Z/profile-ons-batch-scoring.json) | 66.5197 | 0.0005 | 23.9840 | 42.5351 | 1.0179 | 0.0002 |
-| ONS batch scoring | [Numba](results/numba/20261228T175836.339978Z/profile-ons-batch-scoring.json) | 1.1854 | 0.0004 | 0.2543 | 0.9306 | 0.0229 | 0.0001 |
-| ONS batch scoring | [C](results/C/20261229T045233.762958Z/profile-ons-batch-scoring.json) | 0.7892 | 0.0006 | 0.2510 | 0.5375 | 0.0131 | 0.0001 |
-| ONS custom updates | [Python](results/python/20261228T175858.244123Z/profile-ons-custom-updates.json) | 29.7582 | 0.0005 | 28.8219 | 0.9357 | 0.8719 | 0.0001 |
-| ONS custom updates | [Numba](results/numba/20261228T175836.339978Z/profile-ons-custom-updates.json) | 0.7313 | 0.0005 | 0.7082 | 0.0225 | 0.0207 | 0.0002 |
-| ONS custom updates | [C](results/C/20261229T045233.762958Z/profile-ons-custom-updates.json) | 0.4102 | 0.0006 | 0.3973 | 0.0121 | 0.0117 | 0.0001 |
-| ONS batch scoring + custom updates | [Python](results/python/20261228T175858.244123Z/profile-ons-batch-scoring-custom-updates.json) | 25.0436 | 0.0005 | 24.0994 | 0.9436 | 0.8795 | 0.0001 |
-| ONS batch scoring + custom updates | [Numba](results/numba/20261228T175836.339978Z/profile-ons-batch-scoring-custom-updates.json) | 0.2788 | 0.0004 | 0.2579 | 0.0204 | 0.0197 | 0.0001 |
-| ONS batch scoring + custom updates | [C](results/C/20261229T045233.762958Z/profile-ons-batch-scoring-custom-updates.json) | 0.2667 | 0.0006 | 0.2542 | 0.0117 | 0.0115 | 0.0001 |
-| ONS batch scoring + custom updates | [R](results/r/20261228T175646.398989Z/profile-ons-batch-scoring-custom-updates.json) | 7.619 | 0.000 | 2.318 | 5.301 | 4.902 | 0.000 |
+| Workload | Profile | Total | Build candidate lists | Initialization | Links | Parameters | Name coefficients (included in parameters) | Other |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ONS default | Python | 71.1561 | — | 0.0005 | 28.6946 | 42.4609 | 1.0201 | 0.0002 |
+| ONS default | Numba | 1.6613 | — | 0.0005 | 0.7128 | 0.9478 | 0.0228 | 0.0002 |
+| ONS default | C | 0.9161 | — | 0.0006 | 0.3851 | 0.5303 | 0.0129 | 0.0001 |
+| ONS default | Beta cache | 0.7136 | — | 0.0007 | 0.2928 | 0.4201 | 0.0102 | 0.0001 |
+| ONS default | Free B array | 0.7175 | — | 0.0007 | 0.2946 | 0.4222 | 0.0108 | 0.0001 |
+| ONS default | Candidate lists | 0.7116 | — | 0.0007 | 0.2926 | 0.4182 | 0.0102 | 0.0001 |
+| ONS default | Posterior reuse | 0.6357 | — | 0.0006 | 0.2924 | 0.3426 | 0.0095 | 0.0001 |
+| ONS default | Adaptive widths | 0.5814 | — | 0.0007 | 0.2920 | 0.2886 | 0.0088 | 0.0001 |
+| ONS batch scoring | Python | 66.5197 | — | 0.0005 | 23.9840 | 42.5351 | 1.0179 | 0.0002 |
+| ONS batch scoring | Numba | 1.1854 | — | 0.0004 | 0.2543 | 0.9306 | 0.0229 | 0.0001 |
+| ONS batch scoring | C | 0.7892 | — | 0.0006 | 0.2510 | 0.5375 | 0.0131 | 0.0001 |
+| ONS batch scoring | Beta cache | 0.6917 | — | 0.0006 | 0.2262 | 0.4648 | 0.0113 | 0.0001 |
+| ONS batch scoring | Free B array | 0.6361 | — | 0.0006 | 0.2154 | 0.4200 | 0.0102 | 0.0001 |
+| ONS batch scoring | Candidate lists | 0.6749 | — | 0.0007 | 0.2164 | 0.4577 | 0.0111 | 0.0001 |
+| ONS batch scoring | Posterior reuse | 0.5689 | — | 0.0006 | 0.2178 | 0.3504 | 0.0097 | 0.0001 |
+| ONS batch scoring | Adaptive widths | 0.5099 | — | 0.0007 | 0.2182 | 0.2909 | 0.0088 | 0.0001 |
+| ONS custom updates | Python | 29.7582 | — | 0.0005 | 28.8219 | 0.9357 | 0.8719 | 0.0001 |
+| ONS custom updates | Numba | 0.7313 | — | 0.0005 | 0.7082 | 0.0225 | 0.0207 | 0.0002 |
+| ONS custom updates | C | 0.4102 | — | 0.0006 | 0.3973 | 0.0121 | 0.0117 | 0.0001 |
+| ONS custom updates | Beta cache | 0.3108 | — | 0.0006 | 0.3009 | 0.0093 | 0.0090 | 0.0001 |
+| ONS custom updates | Free B array | 0.3102 | — | 0.0007 | 0.2999 | 0.0095 | 0.0092 | 0.0001 |
+| ONS custom updates | Candidate lists | 0.3099 | — | 0.0007 | 0.2997 | 0.0095 | 0.0092 | 0.0001 |
+| ONS custom updates | Posterior reuse | 0.3055 | — | 0.0006 | 0.2963 | 0.0084 | 0.0082 | 0.0001 |
+| ONS custom updates | Adaptive widths | 0.3042 | — | 0.0006 | 0.2950 | 0.0085 | 0.0082 | 0.0001 |
+| ONS batch scoring + custom updates | Python | 25.0436 | — | 0.0005 | 24.0994 | 0.9436 | 0.8795 | 0.0001 |
+| ONS batch scoring + custom updates | Numba | 0.2788 | — | 0.0004 | 0.2579 | 0.0204 | 0.0197 | 0.0001 |
+| ONS batch scoring + custom updates | C | 0.2667 | — | 0.0006 | 0.2542 | 0.0117 | 0.0115 | 0.0001 |
+| ONS batch scoring + custom updates | Beta cache | 0.2332 | — | 0.0006 | 0.2233 | 0.0092 | 0.0090 | 0.0001 |
+| ONS batch scoring + custom updates | Free B array | 0.2311 | — | 0.0007 | 0.2208 | 0.0095 | 0.0092 | 0.0001 |
+| ONS batch scoring + custom updates | Candidate lists | 0.2313 | — | 0.0006 | 0.2213 | 0.0093 | 0.0090 | 0.0001 |
+| ONS batch scoring + custom updates | Posterior reuse | 0.2291 | — | 0.0006 | 0.2198 | 0.0086 | 0.0083 | 0.0001 |
+| ONS batch scoring + custom updates | Adaptive widths | 0.2282 | — | 0.0006 | 0.2191 | 0.0085 | 0.0082 | 0.0001 |
+| ONS batch scoring + custom updates | R | 7.6190 | — | 0.0000 | 2.3180 | 5.3010 | 4.9020 | 0.0000 |
+| ONS candidate restriction | Candidate lists | 0.4488 | 0.0134 | 0.0011 | 0.0060 | 0.4282 | 0.0095 | 0.0001 |
+| ONS candidate restriction | Posterior reuse | 0.3823 | 0.0131 | 0.0012 | 0.0058 | 0.3620 | 0.0087 | 0.0001 |
+| ONS candidate restriction | Adaptive widths | 0.3140 | 0.0132 | 0.0011 | 0.0051 | 0.2945 | 0.0077 | 0.0001 |
+| ONS batch scoring + custom updates + candidate restriction | Candidate lists | 0.0276 | 0.0125 | 0.0010 | 0.0039 | 0.0102 | 0.0100 | 0.0001 |
+| ONS batch scoring + custom updates + candidate restriction | Posterior reuse | 0.0272 | 0.0130 | 0.0009 | 0.0039 | 0.0094 | 0.0092 | 0.0000 |
+| ONS batch scoring + custom updates + candidate restriction | Adaptive widths | 0.0269 | 0.0124 | 0.0010 | 0.0040 | 0.0095 | 0.0093 | 0.0000 |
 
 ## Synthetic profiles · seconds per call · 2 chains × 500 sweeps
 
 | Profile | Total | Initialization | Links | Parameters | Other |
-|---|---:|---:|---:|---:|---:|
-| [Python](results/python/20261228T175858.244123Z/profile-synthetic.json) | 0.3503 | 0.0002 | 0.2810 | 0.0677 | 0.0014 |
-| [Numba](results/numba/20261228T175836.339978Z/profile-synthetic.json) | 0.2546 | 0.0003 | 0.2116 | 0.0413 | 0.0013 |
-| [C](results/C/20261229T045233.762958Z/profile-synthetic.json) | 0.0048 | 0.0003 | 0.0039 | 0.0005 | 0.0001 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Python | 0.3503 | 0.0002 | 0.2810 | 0.0677 | 0.0014 |
+| Numba | 0.2546 | 0.0003 | 0.2116 | 0.0413 | 0.0013 |
+| C | 0.0048 | 0.0003 | 0.0039 | 0.0005 | 0.0001 |
+| Beta cache | 0.0048 | 0.0003 | 0.0039 | 0.0005 | 0.0001 |
+| Free B array | 0.0052 | 0.0006 | 0.0039 | 0.0005 | 0.0002 |
+| Candidate lists | 0.0045 | 0.0003 | 0.0036 | 0.0005 | 0.0001 |
+| Posterior reuse | 0.0045 | 0.0003 | 0.0036 | 0.0005 | 0.0001 |
+| Adaptive widths | 0.0044 | 0.0003 | 0.0035 | 0.0005 | 0.0001 |

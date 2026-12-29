@@ -5,6 +5,7 @@ from io import StringIO
 from itertools import permutations
 from math import inf, log
 import unittest
+import warnings
 
 import numpy as np
 from numba import njit
@@ -186,3 +187,86 @@ class EngineTest(unittest.TestCase):
         for bad in (-inf, inf, np.nan):
             with self.subTest(score=bad), self.assertRaisesRegex(ValueError, "scores"):
                 link(constant_score, flat_prior, (np.array([bad]),), 1, 3, [], 1)
+
+
+@njit
+def scaled_prior(theta):
+    """Return the joint log prior for two normal variables with very different scales."""
+    return -0.5 * ((theta[0] / 0.01)**2 + (theta[1] / 100)**2)
+
+
+@njit
+def neutral(rows, partners, theta, data):
+    """Return zero so that only the prior determines the parameter draws."""
+    return 0.
+
+
+class TuningTest(unittest.TestCase):
+    def test_different_scales(self):
+        """Check that tuning recovers both scales and respects its sweep limit."""
+        args = dict(loglik=neutral, log_prior=scaled_prior, data=(), n_a=1, n_b=1,
+                    theta0=[0., 0.], n_iter=6000, n_chains=2, seed=17)
+        r = link(**args)
+        self.assertTrue(0 < r.tuning <= 400)
+        scaled = r.theta[:, 400:] / [0.01, 100.]
+        np.testing.assert_allclose(scaled.mean(1), 0., atol=.06)
+        np.testing.assert_allclose(scaled.std(1), 1., atol=.06)
+        np.testing.assert_array_equal(link(**args).theta, r.theta)
+        self.assertEqual(r.burn_in, args["n_iter"] // 5)
+
+    def test_burn_in_limits_tuning(self):
+        """Check the requested cutoff, the one-fifth cap and the raw chain length."""
+        args = dict(loglik=neutral, log_prior=scaled_prior, data=(), n_a=1, n_b=1,
+                    theta0=[0., 0.], n_iter=100, seed=17)
+        for cutoff, stop in [(0, 0), (7, 7), (20, 20), (50, 20)]:
+            with self.subTest(burn_in=cutoff):
+                result = link(**args, burn_in=cutoff)
+                self.assertEqual((result.burn_in, result.tuning), (cutoff, stop))
+                self.assertEqual(result.links.shape, (1, 100, 1))
+                self.assertEqual(result.theta.shape, (1, 100, 2))
+        for bad in (-1, 0.5, True, args["n_iter"]):
+            with self.assertRaisesRegex(ValueError, "burn_in"):
+                link(**args, burn_in=bad)
+
+    def test_summary_cutoffs(self):
+        """Allow overrides and warn only if the retained draws include tuning."""
+        links = np.array([[[1], [1], [1], [0], [0]]])
+        result = LinkResult(links, np.zeros((1, 5, 1)), burn_in=3, tuning=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for cutoff, expected in [(None, 1.), (2, 2/3), (4, 1.)]:
+                modes, prob = result.best_links(cutoff)
+                self.assertEqual(modes[0], 0)
+                self.assertAlmostEqual(prob[0], expected)
+                with redirect_stdout(StringIO()):
+                    self.assertEqual(result.report([0], ['a'], ['b', 'c'], cutoff), (1, expected))
+        with self.assertWarnsRegex(UserWarning, "sweep 2"):
+            modes, prob = result.best_links(0)
+        self.assertEqual(modes[0], 1)
+        self.assertAlmostEqual(prob[0], 3/5)
+        with self.assertWarnsRegex(UserWarning, "sweep 2"), redirect_stdout(StringIO()):
+            self.assertEqual(result.report([0], ['a'], ['b', 'c'], 0), (0, 2/5))
+        self.assertEqual(result.burn_in, 3)
+
+    def test_no_slice_draws(self):
+        """Do not warn about overrides when the model has no parameters to tune."""
+        result = link(neutral, flat_prior, (), 1, 1, [], 20, burn_in=10)
+        self.assertEqual(result.tuning, 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result.best_links(0)
+
+    def test_early_stop_across_chains(self):
+        """Warn up to the last actual tuning sweep, even when both chains stop early."""
+        @njit
+        def standard_normal(theta):
+            return -0.5 * (theta[0]**2 + theta[1]**2)
+
+        result = link(neutral, standard_normal, (), 1, 1, [0., 0.], 2000,
+                      burn_in=800, n_chains=2, seed=0)
+        self.assertTrue(0 < result.tuning < 400)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result.best_links(result.tuning)
+        with self.assertWarns(UserWarning):
+            result.best_links(result.tuning - 1)

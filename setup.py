@@ -11,7 +11,7 @@ from setuptools.command.build_ext import build_ext
 class SharedLibrary(build_ext):
     def get_export_symbols(self, ext):
         # ctypes loads this directly, so there is no Python module initializer.
-        return ["run_chain"]
+        return ["run_chain", "beta_cache"]
 
 
 setup(

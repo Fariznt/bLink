@@ -6,7 +6,7 @@ Run these commands from the repository root after [installing the package](../RE
 # Unit tests for individual components
 .venv/bin/python -m unittest discover -s tests/unit -v
 
-# Integration tests that run all five Python examples
+# Integration tests that run all seven Python examples
 .venv/bin/python -m unittest discover -s tests/integration -v
 
 # Reference comparisons using saved R inputs
@@ -21,25 +21,28 @@ Run these commands from the repository root after [installing the package](../RE
 - [Engine](unit/test_engine.py) checks the link probabilities against small problems with known answers, including both swap methods. It also checks the parameter sampler, input validation and seeded chains.
 - [C sampler bindings](unit/test_bindings.py) check four seeded sweeps against saved Python draws, compare scalar and batched scoring, exercise concurrent calls and verify that phase timers leave the draws unchanged. They also check that invalid callbacks fail clearly.
 - [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
+- [Restricted matching](unit/test_candidates.py) checks eligibility and assignments that require a three-way rotation.
 - [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores.
 - [Distributions](unit/test_distributions.py) checks log densities and probability masses.
 - [Model](unit/test_model.py) checks the likelihood against a hand calculation and exercises all four combinations of the optional scoring and parameter callbacks.
 
 ## Example integration tests
 
-[Five tests](integration/test_examples.py) launch the [examples](../README.md#run-the-examples) as Python subprocesses and read their printed accuracy summaries. Every ONS run uses the same 240 A rows, 1,200 B rows, 200 fixed links and seed 1. The tests run 400 iterations and discard 200. Synthetic measurements use two chains of 500 iterations with 100 discarded per chain.
+[Seven tests](integration/test_examples.py) launch the [examples](../README.md#run-the-examples) as Python subprocesses and read their printed accuracy summaries. Every ONS run uses the same 240 A rows, 1,200 B rows, 200 fixed links and seed 1. The tests run 400 iterations and discard 200. Synthetic measurements use two chains of 500 iterations with 100 discarded per chain.
 
-| Module | `score_row` | `update_params` | Minimum correct | Minimum mean P(true) |
-| --- | --- | --- | ---: | ---: |
-| `gov_orgs_ons` | No | No | 38/40 | 0.95 |
-| `gov_orgs_ons_score_row` | Yes | No | 38/40 | 0.95 |
-| `gov_orgs_ons_update_params` | No | Yes | 38/40 | 0.95 |
-| `gov_orgs_ons_both` | Yes | Yes | 38/40 | 0.95 |
-| `synthetic_simple` | No | No | 11/12 | 0.90 |
+| Module | `score_row` | `update_params` | Restriction | Minimum correct | Minimum mean P(true) |
+| --- | --- | --- | --- | ---: | ---: |
+| `gov_orgs_ons` | No | No | No | 38/40 | 0.95 |
+| `gov_orgs_ons_score_row` | Yes | No | No | 38/40 | 0.95 |
+| `gov_orgs_ons_update_params` | No | Yes | No | 38/40 | 0.95 |
+| `gov_orgs_ons_sr_up` | Yes | Yes | No | 38/40 | 0.95 |
+| `gov_orgs_ons_restriction` | No | No | Yes | 38/40 | 0.95 |
+| `gov_orgs_ons_all` | Yes | Yes | Yes | 38/40 | 0.95 |
+| `synthetic_simple` | No | No | No | 11/12 | 0.90 |
 
 ## R reference comparisons
 
-These tests isolate the sampler by supplying the same input matrices to Python that the R model used. They use the default single-row sweep with `within_group_swaps=False`. The four ONS examples load a separately generated CSV and enable within-group swaps.
+These tests isolate the sampler by supplying the same input matrices to Python that the R model used. They use the default single-row sweep with `within_group_swaps=False`. The six ONS examples load a separately generated CSV and enable within-group swaps.
 
 [The link recovery tests](reference/test_check_algo_mult.py) use a [base R reader](reference/read_run.R) to extract observations from `raw.rds`. The reader requires `Rscript` on the path. The reader exports the similarity and exact-name matrices, employment totals, presence flags and group labels. It identifies the fixed links from the dataset dimensions. It returns the hidden B indices separately for evaluation. Base R is sufficient.
 
@@ -56,10 +59,10 @@ These results used Python 3.14.10, NumPy 2.5.5 and Numba 0.68.1.
 
 | Dataset | Package correct | R correct | Package mean P(true) | R mean P(true) |
 | --- | ---: | ---: | ---: | ---: |
-| [010, two true partners outside the top five by name](../research-prototype-files/checkAlgoMult_runs/run_010/summary.txt) | 39/40 | 39/40 | 0.9736 | 0.9833 |
+| [010, two true partners outside the top five by name](../research-prototype-files/checkAlgoMult_runs/run_010/summary.txt) | 39/40 | 39/40 | 0.9746 | 0.9833 |
 | [011, all true partners ranked first by name](../research-prototype-files/checkAlgoMult_runs/run_011/summary.txt) | 39/40 | 39/40 | 0.9750 | 0.9750 |
 
-On run 010, the true partners of A rows 5 and 32 ranked 20th and 10th by name similarity (R row numbering). The package held both true links in all 2,000 retained draws. Both implementations missed row 6. The separate synthetic test recovered 12/12 links.
+On run 010, the true partners of A rows 5 and 32 ranked 20th and 10th by name similarity (R row numbering). Both reference runs passed the accuracy thresholds. The separate synthetic test recovered 12/12 links.
 
 ### Why name precision differs
 

@@ -39,9 +39,9 @@ def run():
     """Fit two chains and grade the links against the held-out B indices."""
     a, b, truth = load_data()
     result = link(loglik, log_prior, (a, b), len(a), len(b), theta0=[0.0],
-                  n_iter=500, seed=7, n_chains=2)
-    print(f"Estimated offset {result.theta[:, 100:, 0].mean():.3f} (true offset 0.4)")
-    return result.report(truth, a.round(3), b, burn_in=100)
+                  n_iter=500, seed=7, n_chains=2, burn_in=100)
+    print(f"Estimated offset {result.theta[:, result.burn_in:, 0].mean():.3f} (true offset 0.4)")
+    return result.report(truth, a.round(3), b)
 
 
 if __name__ == "__main__":

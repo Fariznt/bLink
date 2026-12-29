@@ -34,8 +34,17 @@ class ExampleRecoveryTest(unittest.TestCase):
     def test_gov_orgs_ons_update_params(self):
         self.check_example("gov_orgs_ons_update_params")
 
-    def test_gov_orgs_ons_both(self):
-        self.check_example("gov_orgs_ons_both")
+    def test_gov_orgs_ons_sr_up(self):
+        """Check ONS link recovery with both callbacks and unrestricted partners."""
+        self.check_example("gov_orgs_ons_sr_up")
 
     def test_synthetic_simple(self):
         self.check_example("synthetic_simple", count=12, minimum=11, min_prob=0.90)
+
+    def test_gov_orgs_ons_restriction(self):
+        """Check ONS link recovery with name-based candidate lists."""
+        self.check_example("gov_orgs_ons_restriction")
+
+    def test_gov_orgs_ons_all(self):
+        """Check ONS link recovery with candidate lists and both callbacks."""
+        self.check_example("gov_orgs_ons_all")

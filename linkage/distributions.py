@@ -2,7 +2,10 @@
 
 from math import inf, lgamma, log, pi
 
-from numba import njit
+import numpy as np
+from numba import carray, njit
+
+from ._bindings import beta_cache
 
 
 @njit
@@ -29,8 +32,14 @@ def beta_logpdf(x, alpha, beta):
         return log(beta) if alpha == 1 else (inf if alpha < 1 else -inf)
     if x == 1:
         return log(alpha) if beta == 1 else (inf if beta < 1 else -inf)
-    return (lgamma(alpha + beta) - lgamma(alpha) - lgamma(beta)
-            + (alpha - 1) * log(x) + (beta - 1) * log(1 - x))
+    # Match the actual shape arguments, including shapes derived from data.
+    # Only the three expensive lgamma calls are independent of x.
+    entry = carray(beta_cache(), 3)
+    a, b = np.float64(alpha), np.float64(beta)
+    if entry[0] != a or entry[1] != b:
+        normalizer = lgamma(a + b) - lgamma(a) - lgamma(b)
+        entry[0], entry[1], entry[2] = a, b, normalizer
+    return entry[2] + (a - 1) * log(x) + (b - 1) * log(1 - x)
 
 
 @njit

@@ -21,6 +21,7 @@ class Workload:
 
     score_row: bool
     update_params: bool
+    top_k: int | None = None
     iterations: int = 10
     chains: int = 1
     seed: int = 1
@@ -33,7 +34,9 @@ WORKLOADS = {
     "ons-default": Workload(False, False),
     "ons-batch-scoring": Workload(True, False),
     "ons-custom-updates": Workload(False, True),
-    R_WORKLOAD: Workload(True, True),
+    R_WORKLOAD: Workload(True, True),  # gov_orgs_ons_sr_up
+    "ons-candidate-restriction": Workload(False, False, top_k=10),  # gov_orgs_ons_restriction
+    "ons-batch-scoring-custom-updates-candidate-restriction": Workload(True, True, top_k=10),  # gov_orgs_ons_all
     SYNTHETIC: Workload(False, False, iterations=500, chains=2, seed=7),
 }
 
@@ -79,8 +82,10 @@ def prepare(case, directory, backend, iterations=None, seed=None):
             a, b, truth = synthetic.load_data()
             np.savez(inputs, a=a, b=b, truth=truth)
         else:
-            data, groups, known, truth, _, _ = ons.load_data()
+            data, groups, known, truth, names_a, names_b = ons.load_data()
             np.savez(inputs, *data, groups=groups, known=known, truth=truth)
+            # Preserve the original archive and hash for comparisons to Stage 6.
+            np.savez(directory / "names.npz", a=names_a, b=names_b)
             if backend == "r":
                 # R reads the same double-precision similarities in row order.
                 data[0].tofile(directory / "similarity.bin")

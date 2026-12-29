@@ -20,7 +20,13 @@ THETA0 = np.concatenate(([1.3, 4.7, 0.2, 1.0, 1.0], np.full(100, 0.7)))
 
 
 def iterations():
-    """Use the same iteration count and burn-in policy in all four runs."""
+    """Read the number of sweeps to run from the command line.
+
+    Returns
+    -------
+    int
+        The value of ``--iterations``, or 4,000 when omitted.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--iterations", type=int, default=4000)
     return parser.parse_args().iterations

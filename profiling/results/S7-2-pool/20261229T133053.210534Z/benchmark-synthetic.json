@@ -1,0 +1,126 @@
+{
+  "name": "S7-2-pool",
+  "metadata": {
+    "utc": "2026-12-29T13:30:53.202254+00:00",
+    "commit": "fe644cf3fd28a14df621c336a04faab3f861b0d2",
+    "git_status": null,
+    "platform": "Linux-7.3.7-200.fc44.x86_64-x86_64-with-glibc2.43",
+    "cpu": "AMD Ryzen 9 8945HS w/ Radeon 780M Graphics",
+    "logical_cpus": 16,
+    "affinity": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "python": "3.14.10",
+    "numpy": "2.5.5",
+    "numba": "0.68.1",
+    "environment": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1",
+      "NUMBA_NUM_THREADS": "1",
+      "STAN_NUM_THREADS": "1",
+      "BLIS_NUM_THREADS": "1",
+      "CC": null,
+      "CFLAGS": null,
+      "CXXFLAGS": null
+    },
+    "command": [
+      "/home/fariz/Dev/original matching code/.venv/bin/python",
+      "/home/fariz/Dev/original matching code/scratch/agents/profiles-fe644cf/run.py",
+      "S7-2-pool"
+    ],
+    "source_sha256": {
+      "examples/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "examples/gov_orgs_ons.py": "19be2b28b935fb97ef9442613077186651c6b1ea1019e5695872c1ed7ce4c4a8",
+      "examples/gov_orgs_ons_both.py": "61a6cc1184c9841eb1e643fd4a521d20ab50d35ba2a63e111aa5ee331ec92e97",
+      "examples/gov_orgs_ons_model.py": "137ffb5a3504bdd07d509d7f3b140b4b57c4d617223717f85db16ba769af6f18",
+      "examples/gov_orgs_ons_score_row.py": "a2bb695ab98f680658aa7c4a06a7f8709108f7c79519f84fc4bc24c03a5b3ae1",
+      "examples/gov_orgs_ons_update_params.py": "eb7b5e10ff2e3782fc0357b278fd3ed3c52bf80864096dee5f59d85bff8f23f0",
+      "examples/prepare_data.py": "6dbd7fa3d950afcdec1d66bdb07c943e0249dc2d3cc364c222aca09f43ca22fa",
+      "examples/synthetic_simple.py": "2407841e6c4e625008d6efd01f1f48efd1a23d1d79d218667435c5d9d5757341",
+      "linkage/__init__.py": "7a0629489b585dc602132aaaa02e349c4b2945637ed65dbc8a5d69b9e59fdea3",
+      "linkage/_bindings.py": "accfa6acab2a100c31e5a108b5c0fc38082e17a1a9f64e0f485432eaec2c750c",
+      "linkage/_callbacks.py": "8da759b8ab4bd5117ee94e06d96a0a769b05a21d2c2af35bf029effd23e4c802",
+      "linkage/_sampler.c": "5182e5b24ce3adc976c30cad3c708d73b86527308aafe36052664d1810c47083",
+      "linkage/distributions.py": "1cc3b7055af677ad1988cdaaba14336fdae91cfe53425cf4967d18a86231f749",
+      "linkage/engine.py": "13bad5e47239b3cb3e8a8c3ff3d8b93b93552f5e4dfee0dff408b7fc0ba4fe69",
+      "linkage/preprocessing.py": "bfc5f0eeb13007aed6d707eef081e2aa88d54885584a3af27954411d817c5319",
+      "profiling/__init__.py": "bc204156693c9809a803ade9e4b00e99ce2e53d0facc4aaa452b7aebe17e4f79",
+      "profiling/benchmark.py": "9379fbf8d12b8241292a266f5b43a8e6aceb656a3b3ec8f5cf2155ca5ea9e938",
+      "profiling/profile_engine.py": "2fc35876d74e6dd21f41ae10f00ebcd5c63a44a67e426b5b25ee3b7d19842ed4",
+      "profiling/run_link.py": "654a5c829aa3682614e7e8d34dbbab6417a239db1c97f45c79c5bfd33118edd9",
+      "profiling/workloads.py": "1a1ea67a63921d8f4c7b870150478e7e53d554cc46210e45e1db91d244fd5929",
+      "setup.py": "7d9d41159261b85a6cdc0b4ce7d6a1d4fc6f448ed92aa463125178ef3c1a9f72"
+    }
+  },
+  "config": {
+    "score_row": false,
+    "update_params": false,
+    "iterations": 500,
+    "chains": 2,
+    "seed": 7,
+    "burn_in": 100,
+    "case": "synthetic",
+    "arrays": "synthetic_simple.npz",
+    "within_group_swaps": false,
+    "csv": "examples/data/synthetic_simple.csv",
+    "csv_sha256": "0372c10759993ac246dcd6dc6857f3ca212177350e62aca15ca0deb62b34487d",
+    "inputs_sha256": "57fc4affa2f5c456ab3e59f11006e35459589270d6e595c82411b6ca6b10ca97",
+    "backend": "package",
+    "mode": "benchmark",
+    "repeats": 5
+  },
+  "runs": [
+    {
+      "total_s": 0.004410837,
+      "correct": 12,
+      "evaluated": 12,
+      "mean_p_true": 1.0
+    },
+    {
+      "total_s": 0.004352307,
+      "correct": 12,
+      "evaluated": 12,
+      "mean_p_true": 1.0
+    },
+    {
+      "total_s": 0.004312562,
+      "correct": 12,
+      "evaluated": 12,
+      "mean_p_true": 1.0
+    },
+    {
+      "total_s": 0.004370571,
+      "correct": 12,
+      "evaluated": 12,
+      "mean_p_true": 1.0
+    },
+    {
+      "total_s": 0.004340254,
+      "correct": 12,
+      "evaluated": 12,
+      "mean_p_true": 1.0
+    }
+  ],
+  "engine": "c",
+  "first_call_s": 0.509812412,
+  "first_call_iterations": 500,
+  "median_s": 0.004352307,
+  "mad_s": 1.8264000000000474e-05,
+  "ms_per_chain_iteration": 0.004352307
+}

@@ -8,6 +8,7 @@ import numpy as np
 
 from examples.gov_orgs_ons_model import load_data
 from examples.prepare_data import DATA, SOURCE, read_names, write_ons, write_synthetic
+from linkage.preprocessing import trigram_candidates
 
 
 class CompanyDataTest(unittest.TestCase):
@@ -33,6 +34,12 @@ class CompanyDataTest(unittest.TestCase):
         self.assertEqual(np.count_nonzero(known >= 0), 200)
         np.testing.assert_array_equal(known >= 0, truth == -1)
         self.assertEqual(len(np.unique(np.maximum(known, truth))), 240)
+
+        # Build lists from names alone, then check that the true partners remain.
+        rows = trigram_candidates(a, b, top_k=10, groups=groups, known_links=known)
+        unknown = np.flatnonzero(known < 0)
+        self.assertTrue(all(truth[i] in rows[i] for i in unknown))
+        self.assertEqual(sum(len(rows[i]) for i in unknown), 580)
 
     def test_institutions_column(self):
         """Read quoted names by column name and skip missing institutions."""

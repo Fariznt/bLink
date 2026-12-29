@@ -2,11 +2,32 @@
 
 from dataclasses import dataclass
 import math
+import warnings
 
 import numpy as np
 from numba import njit
 
-from . import _bindings
+from . import _bindings, _candidates
+
+
+def _check_burn_in(burn_in, n_iter):
+    """Require a whole number of discarded draws and at least one retained draw.
+
+    Parameters
+    ----------
+    burn_in : int
+        Number of initial sweeps to skip in each chain.
+    n_iter : int
+        Total sweeps per chain.
+
+    Raises
+    ------
+    ValueError
+        The cutoff is not an integer in the range from zero to n_iter - 1.
+    """
+    if (isinstance(burn_in, bool) or not isinstance(burn_in, (int, np.integer))
+            or not 0 <= burn_in < n_iter):
+        raise ValueError("burn_in must be a nonnegative integer smaller than n_iter")
 
 
 @dataclass
@@ -19,19 +40,25 @@ class LinkResult:
         Zero-based B index assigned to each A row in each draw.
     theta : ndarray of float, shape (n_chains, n_iter, n_params)
         Parameter values in the same order as the initial parameter vector.
+    burn_in : int
+        Default number of initial draws to skip per chain in both summaries.
+    tuning : int
+        Last sweep used for slice tuning across all chains, or zero if none.
     """
 
     links: np.ndarray
     theta: np.ndarray
+    burn_in: int = 0
+    tuning: int = 0
 
-    def best_links(self, burn_in):
+    def best_links(self, burn_in=None):
         """Find each A row's most frequent partner across chains.
 
         Parameters
         ----------
-        burn_in : int
-            Number of initial iterations to discard from each chain. Must be
-            at least zero and less than the number of iterations per chain.
+        burn_in : int, optional
+            Override the cutoff set by ``link`` for this summary only. An
+            earlier cutoff that includes tuning draws triggers a warning.
 
         Returns
         -------
@@ -46,8 +73,33 @@ class LinkResult:
         Modes are computed independently for each A row. Two modes can refer
         to the same B row even though every individual draw is one-to-one.
         """
-        if not isinstance(burn_in, (int, np.integer)) or not 0 <= burn_in < self.links.shape[1]:
-            raise ValueError("burn_in must leave at least one draw per chain")
+        modes, probabilities, _ = self._summarize(burn_in)
+        return modes, probabilities
+
+    def _summarize(self, burn_in):
+        """Pool the requested draws and count the most frequent partner per row.
+
+        Parameters
+        ----------
+        burn_in : int or None
+            Draws to skip per chain, or None to use the stored default.
+
+        Returns
+        -------
+        modes, probabilities : ndarray
+            Most frequent B index for each A row and its observed frequency.
+        draws : ndarray of int
+            Retained links with all chains combined in chain order.
+        """
+        if burn_in is None:
+            burn_in = self.burn_in
+        _check_burn_in(burn_in, self.links.shape[1])
+        if burn_in < self.tuning:
+            warnings.warn(
+                f"burn_in={burn_in} includes draws from slice tuning, which ended "
+                f"at sweep {self.tuning}. Using the requested cutoff.",
+                UserWarning, stacklevel=3,
+            )
         draws = self.links[:, burn_in:].reshape(-1, self.links.shape[2])
         modes = np.empty(draws.shape[1], dtype=np.int64)
         probabilities = np.empty(draws.shape[1])
@@ -57,9 +109,9 @@ class LinkResult:
             winner = tied[first[tied].argmin()]
             modes[a] = values[winner]
             probabilities[a] = counts[winner] / len(column)
-        return modes, probabilities
+        return modes, probabilities, draws
 
-    def report(self, truth, values_a, values_b, burn_in=0):
+    def report(self, truth, values_a, values_b, burn_in=None):
         """Print predicted and true partners for rows with evaluation labels.
 
         Parameters
@@ -68,8 +120,9 @@ class LinkResult:
             True B indices. Use -1 for A rows to exclude from evaluation.
         values_a, values_b : sequence
             Display values indexed by A row and B row, respectively.
-        burn_in : int, default 0
-            Number of initial draws to discard per chain.
+        burn_in : int, optional
+            Override the cutoff set by ``link`` for this report only. An
+            earlier cutoff that includes tuning draws triggers a warning.
 
         Returns
         -------
@@ -87,9 +140,8 @@ class LinkResult:
             raise ValueError("Display values must cover every A row and sampled B index")
 
         # The most frequent partner and the true partner may differ.
-        modes, prob = self.best_links(burn_in)
-        draws = self.links[:, burn_in:, rows]
-        p_true = (draws == truth[rows]).mean(axis=(0, 1))
+        modes, prob, draws = self._summarize(burn_in)
+        p_true = (draws[:, rows] == truth[rows]).mean(axis=0)
         print("  A   Pred B   True B   P(pred)   P(true)   A value -> predicted B value")
         for a, probability in zip(rows, p_true):
             b = modes[a]
@@ -201,7 +253,7 @@ def _fixed_links(known_links, n_a, n_b):
 
 def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
          known_links=None, n_chains=1, seed=None, score_row=None, update_params=None,
-         within_group_swaps=False):
+         within_group_swaps=False, candidates=None, burn_in=None):
     """Sample one-to-one assignments of A rows to B rows and model parameters.
 
     Each chain starts with a random assignment of the unknown links. Each
@@ -257,12 +309,22 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         between unknown rows of the same group. This can help when the
         group has plausible partners assigned to the wrong rows. Groups
         with fewer than two unknown links are unaffected.
+    candidates : sequence of integer sequences, optional
+        Allowed B indices for each A row. Include the known partner of each
+        fixed row. Duplicates are ignored. The lists must admit a complete
+        one-to-one assignment. Omit to allow all pairs. These are hard
+        constraints and can change the posterior.
+    burn_in : int, optional
+        Initial sweeps to skip by default in summaries. Defaults to
+        ``n_iter // 5``. Slice widths adapt for at most
+        ``min(burn_in, 400, n_iter // 5)`` sweeps. Zero disables tuning.
+        The returned arrays keep all ``n_iter`` draws.
 
     Returns
     -------
     result : LinkResult
         Link and parameter draws for each chain, excluding initialization.
-        Call ``result.best_links(burn_in)`` to summarize the retained links.
+        Call ``result.best_links()`` to summarize links after burn-in.
 
     Raises
     ------
@@ -309,6 +371,10 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
     for name, count in (("n_a", n_a), ("n_b", n_b), ("n_iter", n_iter), ("n_chains", n_chains)):
         if not isinstance(count, (int, np.integer)) or count < 1:
             raise ValueError(f"{name} must be a positive integer")
+    if burn_in is None:
+        burn_in = n_iter // 5
+    _check_burn_in(burn_in, n_iter)
+    tune = min(burn_in, 400, n_iter // 5)
     if n_b < n_a:
         raise ValueError("n_b must be at least n_a")
     _bindings.validate_callbacks(loglik, log_prior, score_row, update_params)
@@ -332,10 +398,12 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
             if len(eligible) >= 2:
                 swap_groups.append(eligible)
 
+    allowed = _candidates.candidate_rows(candidates, fixed, n_b)
     sampler = _bindings.Sampler(ids, members, positions, unknown, swap_groups, data,
-                                loglik, log_prior, score_row, update_params)
+                                loglik, log_prior, score_row, update_params, allowed)
     samples = np.empty((n_chains, n_iter, n_a), dtype=np.int64)
     parameters = np.empty((n_chains, n_iter, len(theta0)))
+    tuning = 0
     for chain, stream in enumerate(np.random.SeedSequence(seed).spawn(n_chains)):
         # The engine uses a local Generator. Compiled updates use Numba's own RNG.
         rng = np.random.default_rng(stream)
@@ -347,9 +415,13 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         links = fixed.copy()
         free = np.ones(n_b, dtype=bool)
         free[fixed[fixed >= 0]] = False
-        links[unknown] = rng.choice(np.flatnonzero(free), size=len(unknown), replace=False)
+        if allowed is None:
+            links[unknown] = rng.choice(np.flatnonzero(free), size=len(unknown), replace=False)
+        else:
+            _candidates.match(allowed, links, unknown, n_b, rng)
         free[links] = False
 
-        sampler.run(links, free, theta, rng, samples[chain], parameters[chain])
+        used = sampler.run(links, free, theta, rng, samples[chain], parameters[chain], tune)
+        tuning = max(tuning, used)
 
-    return LinkResult(samples, parameters)
+    return LinkResult(samples, parameters, burn_in=burn_in, tuning=tuning)

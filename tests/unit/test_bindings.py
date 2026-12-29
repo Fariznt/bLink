@@ -70,14 +70,14 @@ def problem(n_b=6):
 
 class BindingsTest(unittest.TestCase):
     def test_reference_draws(self):
-        """Four seeded sweeps recorded with the Stage 4 Python sampler."""
-        result = link(**dict(problem(), n_iter=4, n_chains=1))
+        """Four seeded sweeps recorded with the Python sampler using the free array order."""
+        result = link(**dict(problem(), n_iter=4, n_chains=1, burn_in=0))
         np.testing.assert_array_equal(result.links[0], [
-            [4, 0, 5, 2], [1, 0, 4, 2], [4, 0, 1, 2], [4, 0, 3, 2],
+            [5, 0, 2, 4], [1, 0, 2, 5], [4, 0, 2, 1], [4, 0, 2, 1],
         ])
         np.testing.assert_allclose(result.theta[0], [
             [1.3545505901686554, 2.9532731250922257],
-            [1.3461685651497404, 3.723693189064401],
+            [1.3461685651497404, 2.723693189064401],
             [1.5461799971116856, 3.3733270919809515],
             [1.0719629481849882, 3.0253584804299187],
         ], rtol=1e-12)

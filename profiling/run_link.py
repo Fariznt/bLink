@@ -9,6 +9,7 @@ import numpy as np
 
 from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
 from linkage import link
+from linkage.preprocessing import trigram_candidates
 from .workloads import SYNTHETIC
 
 
@@ -23,7 +24,7 @@ def inputs(config, path):
         Temporary NumPy archive containing the selected dataset.
     """
     options = dict(n_iter=config["iterations"], n_chains=config["chains"],
-                   seed=config["seed"])
+                   seed=config["seed"], burn_in=config["burn_in"])
     with np.load(path) as arrays:
         if config["case"] == SYNTHETIC:
             a, b = arrays["a"], arrays["b"]
@@ -44,7 +45,7 @@ def inputs(config, path):
         return options, arrays["truth"]
 
 
-def grade(result, options, truth, burn_in):
+def grade(result, options, truth):
     """Check all sampled assignments and grade only held-out rows after burn-in.
 
     Parameters
@@ -55,8 +56,6 @@ def grade(result, options, truth, burn_in):
         Link arguments including dimensions and any fixed links.
     truth : ndarray
         Zero-based true partners or -1 for rows excluded from evaluation.
-    burn_in : int
-        Initial completed sweeps to discard per chain.
     """
     links = result.links
     if links.shape != (options["n_chains"], options["n_iter"], options["n_a"]):
@@ -68,13 +67,18 @@ def grade(result, options, truth, burn_in):
         fixed = known >= 0
         if np.any(links[:, :, fixed] != known[fixed]):
             raise ValueError("Fixed links changed during sampling")
+    if options.get("candidates") is not None:
+        for a, row in enumerate(options["candidates"]):
+            if not np.isin(links[:, :, a], row).all():
+                raise ValueError("Sampled a partner outside the candidate list")
     if not np.isfinite(result.theta).all():
         raise ValueError("Nonfinite parameter draws")
 
     rows = truth >= 0
-    best, _ = result.best_links(burn_in)
-    return {"correct": int((best[rows] == truth[rows]).sum()), "evaluated": int(rows.sum()),
-            "mean_p_true": float((links[:, burn_in:, rows] == truth[rows]).mean())}
+    best, _ = result.best_links()
+    return {"tuning_sweeps": result.tuning,
+            "correct": int((best[rows] == truth[rows]).sum()), "evaluated": int(rows.sum()),
+            "mean_p_true": float((links[:, result.burn_in:, rows] == truth[rows]).mean())}
 
 
 def main(request, response):
@@ -82,26 +86,50 @@ def main(request, response):
     config = json.loads(request.read_text())
     kwargs, truth = inputs(config, request.parent / config["arrays"])
     profile = config["mode"] == "profile"
+    if config["top_k"] is not None:
+        with np.load(request.parent / "names.npz") as names:
+            a, b = names["a"].tolist(), names["b"].tolist()
+
+        def build_candidates():
+            """Rebuild the allowed B lists from names inside each timed call.
+
+            Returns
+            -------
+            list of list of int
+                B indices for each A row after reserving known partners
+                and combining the candidates of rows in the same group.
+            """
+            return trigram_candidates(a, b, config["top_k"], known_links=kwargs["known_links"],
+                                      groups=kwargs["groups"])
+
     # The first call uses the full benchmark budget so its cost is comparable
     # with warm calls. Diagnostics need only one sweep to compile the callbacks.
-    warmup = dict(kwargs, n_iter=1) if profile else kwargs
+    warmup = dict(kwargs, n_iter=1, burn_in=0) if profile else kwargs
     start = perf_counter_ns()
+    if config["top_k"] is not None:
+        warmup["candidates"] = build_candidates()
     first = link(**warmup)
     first_s = (perf_counter_ns() - start) / 1e9
     del first
 
     runs = []
     for _ in range(config["repeats"]):
+        start = perf_counter_ns()
+        if config["top_k"] is not None:
+            kwargs["candidates"] = build_candidates()
+            blocking_s = (perf_counter_ns() - start) / 1e9
         if profile:
             from .profile_engine import profile_chain_runs
             result, trial = profile_chain_runs(kwargs, config["case"] != SYNTHETIC)
+            if config["top_k"] is not None:
+                trial["total_s"] += blocking_s
         else:
-            # This is the complete timing boundary for the official benchmark.
-            start = perf_counter_ns()
             result = link(**kwargs)
             trial = {"total_s": (perf_counter_ns() - start) / 1e9}
 
-        trial.update(grade(result, kwargs, truth, config["burn_in"]))
+        if config["top_k"] is not None:
+            trial["blocking_s"] = blocking_s
+        trial.update(grade(result, kwargs, truth))
         runs.append(trial)
         del result
 

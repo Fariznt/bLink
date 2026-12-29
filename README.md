@@ -26,16 +26,22 @@ Each command reads a prepared CSV and prints its predictions alongside the held-
 .venv/bin/python -m examples.gov_orgs_ons
 .venv/bin/python -m examples.gov_orgs_ons_score_row
 .venv/bin/python -m examples.gov_orgs_ons_update_params
-.venv/bin/python -m examples.gov_orgs_ons_both
+.venv/bin/python -m examples.gov_orgs_ons_sr_up
+.venv/bin/python -m examples.gov_orgs_ons_restriction
+.venv/bin/python -m examples.gov_orgs_ons_all
 ```
 
-The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The four ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. Only the optional callbacks differ. They default to 4,000 iterations. Append `--iterations 400` for a shorter run.
+The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The six ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. They default to 4,000 iterations. Append `--iterations 400` for a shorter run.
 
 [Gov Orgs ONS.csv](examples/Gov%20Orgs%20ONS.csv) supplies the institution names. Employment, group membership, errors and links are simulated. The two [experimental CSVs](examples/data/) are included. To regenerate both, run `.venv/bin/python -m examples.prepare_data`. The [preparation script](examples/prepare_data.py) keeps known links in `known_b` and evaluation labels in `true_b`. A value of `-1` excludes a row from that role.
 
 [Testing instructions](tests/README.md) cover unit tests, end-to-end example tests and comparisons against saved R runs. Only the R comparisons require `Rscript`.
 
-The [profiling guide](profiling/README.md) describes how to time the five examples and compare the package with the sampler in `checkAlgoMult.r`.
+The [profiling guide](profiling/README.md) describes how to time the seven examples and compare the package with the sampler in `checkAlgoMult.r`.
+
+## Restrict eligible pairs
+
+Pass `candidates=[[0, 2], [1, 2]]` to allow A0 to match B0 or B2 and A1 to match B1 or B2. Supply one list per A row, including known links. The engine checks for a feasible one-to-one assignment and only scores eligible pairs. The optional [trigram helper](linkage/preprocessing.py) generates such lists from strings using a pure Python inverted index. See the [interface](planning/interface.md#candidate-restriction) and [example](examples/gov_orgs_ons_restriction.py). A missing candidate gets zero probability, even if it is the true match.
 
 ## A single numeric signal
 
@@ -60,8 +66,8 @@ def log_prior(theta):
 
 data = (np.array([21., 9.]), np.array([8., 30., 20.]))
 result = link(loglik, log_prior, data, n_a=2, n_b=3, theta0=[0.],
-              n_iter=500, n_chains=2, seed=7)
-rows, probability = result.best_links(burn_in=100)
+              n_iter=500, burn_in=100, n_chains=2, seed=7)
+rows, probability = result.best_links()
 print(rows, probability)
 ```
 
@@ -69,13 +75,21 @@ Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an
 
 `best_links` pools the retained samples from each chain. Its probabilities are the observed frequencies of the per-row modes. Two rows can have the same marginal mode even though every sampled assignment is one-to-one. Choose an individual sampled assignment when you need a joint draw.
 
+## Burn-in and automatic slice tuning
+
+`link(burn_in=...)` sets how many initial draws per chain to skip in summaries. The default is `n_iter // 5`. Each slice width starts at one and adjusts based on how often the interval expands or shrinks. Tuning ends after at most `min(burn_in, 400, n_iter // 5)` sweeps. Set `burn_in=0` in `link()` to disable tuning.
+
+`result.links` and `result.theta` keep all draws. To try another cutoff without rerunning the sampler, pass `burn_in` to `best_links()` or `report()`. Both honor your cutoff and warn if it falls before `result.tuning`, the last sweep used for tuning across all chains. This leaves the default `result.burn_in` unchanged.
+
 ## How the sampler works
 
-- [Link step](linkage/_sampler.c#L104) — With spare B rows, release one unknown link at a time. Draw from all available B rows, including the old partner. An optional `score_row` callback can fill every candidate score in one call.
+- [Link step](linkage/_sampler.c#L124) — With spare B rows, release one unknown link at a time. Draw from all eligible free B rows, including the old partner. An optional `score_row` callback can fill every candidate score in one call.
 - **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
 - **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
-- [Parameter step](linkage/_sampler.c#L215) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. The initial slice interval has width one, with up to 99 additional steps split randomly between the ends.
+- [Parameter step](linkage/_sampler.c#L337) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
 - [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
 - [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks.
+
+The beta density helper automatically reuses its last log normalizer per thread when the shape parameters match. The sampler maintains a free array for unrestricted unequal files. Candidate order can change, including between repeated updates of a row.
 
 The engine expects callbacks to leave their inputs unchanged except for `score_row`'s output and `update_params`'s parameter vector. Return `-np.inf` from `log_prior` to exclude invalid parameter values before scoring. Leave at least one feasible candidate for every link update. Keep model arrays consistent with the declared row counts because compiled code can omit bounds checks.
