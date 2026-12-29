@@ -6,7 +6,7 @@ import math
 import numpy as np
 from numba import njit
 
-from ._slice import draw_coordinate
+from . import _bindings
 
 
 @dataclass
@@ -199,207 +199,6 @@ def _fixed_links(known_links, n_a, n_b):
     return known.astype(np.int64)
 
 
-def _draw_link(scores, rng):
-    """Draw a position with probability proportional to its exponentiated score.
-
-    Parameters
-    ----------
-    scores : ndarray of float
-        One log weight per candidate. Negative infinity excludes a candidate.
-    rng : numpy.random.Generator
-        Random stream for the current chain.
-
-    Returns
-    -------
-    index : numpy.integer
-        Position in the candidate array.
-
-    Raises
-    ------
-    ValueError
-        If all scores are negative infinity or any score is NaN or positive
-        infinity.
-    """
-    peak = scores.max()
-    if not math.isfinite(peak):
-        raise ValueError("Candidate scores must be finite or -inf with at least one finite score")
-    cumulative = np.cumsum(np.exp(scores - peak))
-    # Skip zero-weight candidates even when the uniform draw is exactly zero.
-    return cumulative.searchsorted(rng.random() * cumulative[-1], side="right")
-
-
-def _sweep(links, free, moves, theta, data, loglik, score_row, rng):
-    """Redraw unknown links one at a time and update availability in place.
-
-    Parameters
-    ----------
-    links : ndarray of int
-        Current B index for each A row, updated in place.
-    free : ndarray of bool
-        Availability of each B row, updated after every draw.
-    moves : list of tuple
-        Each entry contains an unknown A row, its group's A indices and
-        its position in that group, in sweep order.
-    theta : ndarray of float
-        Current parameter vector, held fixed during the sweep.
-    data : tuple of ndarray
-        Model inputs passed to the scoring callbacks.
-    loglik : callable
-        Compute the group log likelihood for one assignment.
-    score_row : callable or None
-        Fill all candidate scores in one call, or use individual likelihood
-        evaluations when None.
-    rng : numpy.random.Generator
-        Random stream for candidate selection.
-    """
-    for a, rows, pos in moves:
-        # Release just this partner. Keeping the current link is a valid move.
-        free[links[a]] = True
-        candidates = np.flatnonzero(free)
-        partners = links[rows]
-        scores = np.full(len(candidates), np.nan)
-
-        # Fancy indexing made a private copy of the group's B rows. The
-        # scalar path can substitute each candidate without changing links.
-        if score_row is None:
-            for k, b in enumerate(candidates):
-                partners[pos] = b
-                scores[k] = loglik(rows, partners, theta, data)
-        else:
-            score_row(rows, partners, pos, candidates, theta, data, scores)
-
-        links[a] = candidates[_draw_link(scores, rng)]
-        free[links[a]] = False
-
-
-def _swap_sweep(links, moves, theta, data, loglik, rng):
-    """Draw between keeping and swapping the partners of two unknown rows.
-
-    Parameters
-    ----------
-    links : ndarray of int
-        Current B index for each A row, updated in place.
-    moves : list of tuple
-        At least two entries, each containing an unknown A row, its group's
-        A indices and its position in the group.
-    theta : ndarray of float
-        Current parameter vector, held fixed during the sweep.
-    data : tuple of ndarray
-        Model inputs passed to the likelihood.
-    loglik : callable
-        Compute the log likelihood of each affected group.
-    rng : numpy.random.Generator
-        Random stream for choosing pairs and sampling their assignments.
-
-    Notes
-    -----
-    The caller supplies all unknown rows or just those in one group.
-    Each row gets a uniformly chosen partner from the other supplied
-    rows. Pair selection is independent of the current matching.
-    """
-    for i, (a, rows, _) in enumerate(moves):
-        j = (i + rng.integers(1, len(moves))) % len(moves)
-        other, other_rows, _ = moves[j]
-
-        # Only the affected groups enter the conditional. Moves for two
-        # copies of one record refer to the same precomputed rows array.
-        affected = (rows,) if rows is other_rows else (rows, other_rows)
-        keep = sum(loglik(r, links[r], theta, data) for r in affected)
-
-        # Swap both links together so even a within-group proposal is a
-        # valid assignment. score_row can vary only one position at a time.
-        links[a], links[other] = links[other], links[a]
-        swap = sum(loglik(r, links[r], theta, data) for r in affected)
-        if _draw_link(np.array([keep, swap], dtype=float), rng) == 0:
-            links[a], links[other] = links[other], links[a]
-
-
-def _prior(log_prior, theta):
-    """Evaluate the log prior and reject undefined densities.
-
-    Parameters
-    ----------
-    log_prior : callable
-        Joint log prior function of the parameter vector.
-    theta : ndarray of float
-        Finite parameter values to evaluate.
-
-    Returns
-    -------
-    value : float
-        Log prior density or negative infinity outside the prior support.
-    """
-    if not np.isfinite(theta).all():
-        raise ValueError("theta must contain finite values")
-    value = log_prior(theta)
-    if math.isnan(value) or value == math.inf:
-        raise ValueError("log_prior must return a finite value or -inf")
-    return value
-
-
-def _update(theta, links, ids, members, data, loglik, log_prior, update_params, rng):
-    """Apply custom parameter updates and slice-sample remaining coordinates.
-
-    Parameters
-    ----------
-    theta : ndarray of float
-        Current parameter vector, updated in place.
-    links : ndarray of int
-        Current B index for each A row, held fixed during the update.
-    ids : ndarray of int
-        Consecutive zero-based group indices for the A rows.
-    members : list of ndarray
-        A row indices for each group, including known links.
-    data : tuple of ndarray
-        Model inputs passed to the likelihood and custom update.
-    loglik : callable
-        Compute the log likelihood for one group.
-    log_prior : callable
-        Compute the joint log prior for the parameter vector.
-    update_params : callable or None
-        Update selected parameters and return their boolean mask. None
-        leaves every coordinate for slice sampling.
-    rng : numpy.random.Generator
-        Random stream for the slice sampler.
-    """
-    if update_params is None:
-        remaining = range(len(theta))
-    else:
-        updated = np.asarray(update_params(theta, links, ids, data))
-        if updated.shape != theta.shape or updated.dtype != np.bool_:
-            raise ValueError("update_params must return a boolean mask matching theta")
-        if _prior(log_prior, theta) == -math.inf:
-            raise ValueError("update_params produced a theta outside the prior support")
-        remaining = np.flatnonzero(~updated)
-    if not len(remaining):
-        return
-
-    # Links stay fixed throughout the parameter sweep. Each record enters
-    # exactly once, including groups made up entirely of known links.
-    records = [(rows, links[rows]) for rows in members]
-
-    def log_density():
-        """Evaluate the current parameter proposal with the links held fixed.
-
-        Returns
-        -------
-        total : float
-            Log posterior up to a constant, or negative infinity for a
-            proposal outside the prior support.
-        """
-        total = _prior(log_prior, theta)
-        if total == -math.inf:
-            return total
-        for rows, partners in records:
-            total += loglik(rows, partners, theta, data)
-        if math.isnan(total) or total == math.inf:
-            raise ValueError("The log posterior must be finite or -inf")
-        return total
-
-    for index in remaining:
-        draw_coordinate(theta, index, log_density, rng)
-
-
 def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
          known_links=None, n_chains=1, seed=None, score_row=None, update_params=None,
          within_group_swaps=False):
@@ -467,6 +266,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
 
     Raises
     ------
+    TypeError
+        If any supplied callback lacks Numba compilation.
     ValueError
         If dimensions, fixed links or starting parameters are invalid, a
         callback returns an invalid update mask, or a link update has no
@@ -476,6 +277,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
     -----
     Callbacks must leave inputs unchanged except for the designated outputs
     of ``score_row`` and ``update_params``. Use Numba's ``@njit`` to compile them.
+    All callbacks must be compiled. Each chain runs in one call to the C
+    sampler. Chains run sequentially.
 
     When the files have equal sizes, every B row is occupied. The sampler
     uses ``loglik`` to choose between keeping and swapping two unknown links.
@@ -508,25 +311,29 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
             raise ValueError(f"{name} must be a positive integer")
     if n_b < n_a:
         raise ValueError("n_b must be at least n_a")
+    _bindings.validate_callbacks(loglik, log_prior, score_row, update_params)
     theta0 = np.asarray(theta0, dtype=np.float64)
-    if theta0.ndim != 1 or _prior(log_prior, theta0) == -math.inf:
+    if theta0.ndim != 1 or not np.isfinite(theta0).all() or not math.isfinite(log_prior(theta0)):
         raise ValueError("theta0 must be a vector inside the prior support")
 
     # Precompute the traversal in A order. Group labels need not be contiguous.
     ids, members, positions = _group_rows(groups, n_a)
     fixed = _fixed_links(known_links, n_a, n_b)
     unknown = np.flatnonzero(fixed == -1)
-    moves = [(a, members[ids[a]], positions[a]) for a in unknown]
 
-    # Group membership and known links stay fixed, so the eligible pairs
-    # are independent of which partners happen to score well in a draw.
+    # Equal-size files require swaps across all unknown rows. Optional
+    # within-group exchanges follow the ordinary link or swap sweep.
     swap_groups = []
+    if n_a == n_b and len(unknown) >= 2:
+        swap_groups.append(unknown)
     if within_group_swaps:
-        by_group = [[] for _ in members]
-        for move in moves:
-            by_group[ids[move[0]]].append(move)
-        swap_groups = [group for group in by_group if len(group) >= 2]
+        for rows in members:
+            eligible = rows[fixed[rows] == -1]
+            if len(eligible) >= 2:
+                swap_groups.append(eligible)
 
+    sampler = _bindings.Sampler(ids, members, positions, unknown, swap_groups, data,
+                                loglik, log_prior, score_row, update_params)
     samples = np.empty((n_chains, n_iter, n_a), dtype=np.int64)
     parameters = np.empty((n_chains, n_iter, len(theta0)))
     for chain, stream in enumerate(np.random.SeedSequence(seed).spawn(n_chains)):
@@ -543,16 +350,6 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         links[unknown] = rng.choice(np.flatnonzero(free), size=len(unknown), replace=False)
         free[links] = False
 
-        for i in range(n_iter):
-            if n_a < n_b:
-                _sweep(links, free, moves, theta, data, loglik, score_row, rng)
-            elif len(moves) >= 2:
-                _swap_sweep(links, moves, theta, data, loglik, rng)
-            # An exchange keeps the same set of occupied B rows.
-            for group in swap_groups:
-                _swap_sweep(links, group, theta, data, loglik, rng)
-            _update(theta, links, ids, members, data, loglik, log_prior, update_params, rng)
-            samples[chain, i] = links
-            parameters[chain, i] = theta
+        sampler.run(links, free, theta, rng, samples[chain], parameters[chain])
 
     return LinkResult(samples, parameters)

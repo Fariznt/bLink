@@ -48,7 +48,7 @@ def prepare(case, directory, backend, iterations=None, seed=None):
     directory : Path
         Temporary directory shared with the isolated sampling processes.
     backend : str
-        Execution mode, one of python, package or r.
+        Execution mode, package or r.
     iterations, seed : int or None
         Optional overrides for the per-chain length and random seed.
 
@@ -71,8 +71,7 @@ def prepare(case, directory, backend, iterations=None, seed=None):
         # Record the shared starting values independently of the chain seed.
         config["ons_name_start"] = ONS_NAME_START.copy()
 
-    # Build the similarity matrix with the same preprocessing code even when
-    # the sampling process runs with all Numba decorators disabled.
+    # Prepare each dataset once for all workers in this invocation.
     model = synthetic if case == SYNTHETIC else ons
     inputs = directory / (model.DATA.stem + ".npz")
     if not inputs.exists():

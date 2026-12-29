@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "numpy>=2.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bayesian-linkage"
-version = "0.1.0"
-description = "Bayesian record linkage with user-defined Numba likelihoods"
+name = "bblink"
+version = "0.2.0"
+description = "High-performance Bayesian MCMC engine for two-file record linkage with custom multi-signal likelihoods"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "numba>=0.59"]
 

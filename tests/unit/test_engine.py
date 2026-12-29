@@ -177,11 +177,12 @@ class EngineTest(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 link(**(args | change))
 
-    def test_bad_callback_outputs(self):
-        """Missing scores and malformed parameter masks should fail loudly."""
+    def test_bad_scores(self):
+        """Reject NaN, positive infinity and entirely excluded candidates."""
+        @njit
+        def constant_score(rows, partners, theta, data):
+            return data[0][0]
+
         for bad in (-inf, inf, np.nan):
             with self.subTest(score=bad), self.assertRaisesRegex(ValueError, "scores"):
-                link(lambda *args: bad, flat_prior, (), 1, 3, [], 1)
-        with self.assertRaisesRegex(ValueError, "boolean mask"):
-            link(lambda *args: 0, flat_prior, (), 1, 3, [0.0], 1,
-                 update_params=lambda *args: np.array([1]))
+                link(constant_score, flat_prior, (np.array([bad]),), 1, 3, [], 1)

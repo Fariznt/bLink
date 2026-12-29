@@ -1,11 +1,10 @@
-"""Isolated Python worker. The parent selects JIT mode before imports."""
+"""Isolated worker for the C sampler with Numba callbacks."""
 
 import json
 from pathlib import Path
 import sys
 from time import perf_counter_ns
 
-import numba
 import numpy as np
 
 from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
@@ -81,12 +80,8 @@ def grade(result, options, truth, burn_in):
 def main(request, response):
     """Read a JSON request and write wall times, diagnostics and recovery metrics."""
     config = json.loads(request.read_text())
-    disabled = bool(numba.config.DISABLE_JIT)
-    if disabled != (config["backend"] == "python"):
-        raise RuntimeError("Numba configuration differs from the requested backend")
     kwargs, truth = inputs(config, request.parent / config["arrays"])
     profile = config["mode"] == "profile"
-
     # The first call uses the full benchmark budget so its cost is comparable
     # with warm calls. Diagnostics need only one sweep to compile the callbacks.
     warmup = dict(kwargs, n_iter=1) if profile else kwargs
@@ -98,9 +93,8 @@ def main(request, response):
     runs = []
     for _ in range(config["repeats"]):
         if profile:
-            from .profile_engine import counters, phases
-            result, trial = phases(kwargs, config["case"] != SYNTHETIC)
-            trial["counters"] = counters(kwargs, result)
+            from .profile_engine import profile_chain_runs
+            result, trial = profile_chain_runs(kwargs, config["case"] != SYNTHETIC)
         else:
             # This is the complete timing boundary for the official benchmark.
             start = perf_counter_ns()
@@ -111,7 +105,7 @@ def main(request, response):
         runs.append(trial)
         del result
 
-    response.write_text(json.dumps({"jit_disabled": disabled, "runs": runs,
+    response.write_text(json.dumps({"runs": runs, "engine": "c",
                                     "first_call_s": first_s,
                                     "first_call_iterations": warmup["n_iter"]}, allow_nan=False))
 

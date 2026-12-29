@@ -1,15 +1,21 @@
 # Bayesian record linkage
 
-The [linkage sampler](linkage/engine.py) uses Python and NumPy. Numba compiles the model callbacks. The sampler assigns every A row to a distinct B row. Give copies of a record the same group label to score all of its links together.
+The [Python interface](linkage/engine.py) prepares each chain and returns NumPy arrays. A [C sampler](linkage/_sampler.c) runs the iterations and calls Numba-compiled model functions through function pointers. The sampler assigns every A row to a distinct B row. Give copies of a record the same group label to score all of its links together.
 
 ## Getting started
 
-From the repository root, install the package with Python 3.10 or newer.
+From the repository root, install the package with Python 3.10 or newer. Building from source requires a C compiler. Reinstall after changing the C source.
 
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
+
+## C sampler and callbacks
+
+Decorate every model callback with Numba's `@njit`. The [Python bindings](linkage/_bindings.py) call the C sampler once per chain and release the GIL for that call. Each chain has its own working arrays and NumPy random generator. Chains run sequentially.
+
+The [Numba adapters](linkage/_callbacks.py) compile on first use and reuse code for arrays with the same dtypes and ranks. The bindings copy strided or unaligned data to aligned C-order arrays as needed. If a callback raises an exception during sampling, the sampler stops and identifies the function. To debug it, call the function directly with a small input, for example `loglik.py_func(a_rows, b_rows, theta, data)`.
 
 ## Run the examples
 
@@ -65,11 +71,11 @@ Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an
 
 ## How the sampler works
 
-- [Link step](linkage/engine.py) — With spare B rows, release one unknown link at a time. Draw from all available B rows, including the old partner. An optional `score_row` callback can fill every candidate score in one call.
+- [Link step](linkage/_sampler.c#L104) — With spare B rows, release one unknown link at a time. Draw from all available B rows, including the old partner. An optional `score_row` callback can fill every candidate score in one call.
 - **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
 - **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
-- [Parameter step](linkage/_slice.py) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. The initial slice interval has width one, with up to 99 additional steps split randomly between the ends.
+- [Parameter step](linkage/_sampler.c#L215) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. The initial slice interval has width one, with up to 99 additional steps split randomly between the ends.
 - [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
-- [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks. Set `NUMBA_DISABLE_JIT=1` before starting Python to debug the same functions without compilation.
+- [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks.
 
 The engine expects callbacks to leave their inputs unchanged except for `score_row`'s output and `update_params`'s parameter vector. Return `-np.inf` from `log_prior` to exclude invalid parameter values before scoring. Leave at least one feasible candidate for every link update. Keep model arrays consistent with the declared row counts because compiled code can omit bounds checks.

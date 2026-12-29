@@ -1,4 +1,4 @@
-"""Bayesian record linkage with a Python sampler and user-defined models."""
+"""Bayesian record linkage with a C sampler and user-defined Numba models."""
 
 from .engine import LinkResult, link
 

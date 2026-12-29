@@ -24,21 +24,22 @@ THREADS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
 def arguments():
     """Parse the run label separately from the code path used to sample."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("name", help="result label, e.g. python, numba, r, C or parallelism")
-    parser.add_argument("--backend", choices=("python", "package", "r"),
-                        help="default is package, except for labels python and r")
+    parser.add_argument("name", help="result label, e.g. C, r or parallelism")
+    parser.add_argument("--backend", choices=("package", "r"),
+                        help="default is package, except for label r")
     parser.add_argument("--workload", action="append", choices=WORKLOADS,
                         help="repeat to select several workloads (default all supported workloads)")
-    parser.add_argument("--profile", action="store_true", help="collect phase times and counters")
+    parser.add_argument("--profile", action="store_true", help="collect sampler phase times")
     parser.add_argument("--iterations", type=int, help="completed sweeps per chain")
     parser.add_argument("--seed", type=int, help="override the workload seed")
     parser.add_argument("--repeats", type=int, help="warm timings per workload (default 5)")
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.name):
         parser.error("use a label starting with a letter or digit and containing only letters, digits, ._-")
+    if args.name.lower() in ("python", "numba"):
+        parser.error("The Stage 4 Python baselines are archived. Use C to benchmark this package.")
     if args.backend is None:
-        label = args.name.lower()
-        args.backend = label if label in ("python", "r") else "package"
+        args.backend = "r" if args.name.lower() == "r" else "package"
     if args.workload is None:
         args.workload = [R_WORKLOAD] if args.backend == "r" else list(WORKLOADS)
     if args.backend == "r" and args.workload != [R_WORKLOAD]:
@@ -95,13 +96,11 @@ def measure(config, directory):
     request = directory / "request.json"
     request.write_text(json.dumps(config))
     response = directory / "response.json"
-    env = os.environ.copy()
     if config["backend"] == "r":
         command = ["Rscript", "--vanilla", "profiling/check_algo_mult.R"]
     else:
-        env["NUMBA_DISABLE_JIT"] = "1" if config["backend"] == "python" else "0"
         command = [sys.executable, "-m", "profiling.run_link"]
-    subprocess.run([*command, request, response], check=True, cwd=ROOT, env=env)
+    subprocess.run([*command, request, response], check=True, cwd=ROOT)
     result = json.loads(response.read_text())
     response.unlink()
 
@@ -111,8 +110,9 @@ def measure(config, directory):
     sweeps = config["iterations"] * config["chains"]
     times = [run["total_s"] for run in result["runs"]]
     mid = median(times)
-    result.update(median_s=mid, mad_s=median(abs(t - mid) for t in times),
-                  ms_per_chain_iteration=1000 * mid / sweeps)
+    if len(times) > 1:
+        result.update(median_s=mid, mad_s=median(abs(t - mid) for t in times))
+    result["ms_per_chain_iteration"] = 1000 * mid / sweeps
     return result
 
 
@@ -122,7 +122,6 @@ def main():
     # Set limits before importing NumPy or Numba in the data preparation code.
     for key in THREADS:
         os.environ[key] = "1"
-    os.environ["NUMBA_DISABLE_JIT"] = "0"
     info = metadata()
     mode = "profile" if args.profile else "benchmark"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")

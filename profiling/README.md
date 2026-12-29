@@ -3,30 +3,23 @@
 Use [benchmark.py](benchmark.py) for two separate measurements.
 
 - **Benchmark** the complete sampler call to compare elapsed time across implementations.
-- **Profile** a warm call with phase timers and work counters to find where the time goes. Keep these measurements out of speedup calculations.
+- **Profile** a warm call with phase timers to find where the time goes. Keep these measurements out of speedup calculations.
 
 Run commands from the repository root using the [project environment](../README.md#getting-started). R also requires `Rscript`, `rstanarm` and `jsonlite`.
 
 ## Select an implementation
 
-The positional name labels the results. Each record also identifies the actual Git revision, backend and command. The names `python` and `r` select special backends. Other names use the current checkout of the package with Numba enabled. A label like `C` or `optimizations` does not switch revisions or change the engine.
+The package always uses the C sampler with Numba callbacks. Run the [R prototype](#measure-checkalgomultr) separately with the label `r`. For custom result labels, `--backend` accepts `package` (the default) or `r`.
 
 ```sh
-# Inspect the available options.
-.venv/bin/python -m profiling.benchmark --help
+# Time all five workloads.
+.venv/bin/python -m profiling.benchmark C
 
-# Time the five standard workloads with and without JIT compilation.
-.venv/bin/python -m profiling.benchmark python
-.venv/bin/python -m profiling.benchmark numba
-
-# Profile only the general ONS model and the small synthetic model.
-.venv/bin/python -m profiling.benchmark numba --profile --workload ons-default --workload synthetic
-
-# Choose a custom name independently of the backend.
-.venv/bin/python -m profiling.benchmark plain-trial --backend python --workload synthetic
+# Collect C phase times.
+.venv/bin/python -m profiling.benchmark C --profile --workload ons-default --workload synthetic
 ```
 
-The available backends are `python`, `package` and `r`. Each workload runs in a fresh child process. The Python baseline sets `NUMBA_DISABLE_JIT=1` before importing the model, which also disables compilation of its helpers and the callback RNG seeder. The parent prepares identical inputs for both Python modes. Preparation is outside the timer.
+Each workload runs in a fresh child process. The parent prepares inputs outside the timer. The [Stage 4 results](summary.md) preserve the earlier Python sampler timings with and without Numba. To reproduce those baselines, use revision `a377517`.
 
 ## Workload definitions
 
@@ -60,7 +53,7 @@ The [R adapter](check_algo_mult.R) reads the [ONS CSV](../examples/data/gov_orgs
 | Boundary | Package | R prototype |
 |---|---|---|
 | Outside the timer | Read CSV, prepare numeric arrays, import callbacks | Read CSV and similarity matrix, [prepare flags and group data](../research-prototype-files/checkAlgoMult.r#L183), load libraries and parse source |
-| Start | Enter [`link()`](../linkage/engine.py#L403) | Seed the RNG and start [initialization](../research-prototype-files/checkAlgoMult.r#L245), including sample allocation |
+| Start | Enter [`link()`](../linkage/engine.py#L202) | Seed the RNG and start [initialization](../research-prototype-files/checkAlgoMult.r#L245), including sample allocation |
 | Stop | Return all sampled assignments and parameters | Finish the [last outer sweep](../research-prototype-files/checkAlgoMult.r#L508) with the samples in memory |
 | After timing | Check links and calculate recovery | Same checks on completed sweeps, skipping the initial column |
 
@@ -77,28 +70,27 @@ Each invocation creates `profiling/results/<name>/<UTC timestamp>/`. Each comple
 - `first_call_s` measures the first sampler call in a fresh worker, including any JIT compilation. Benchmark mode uses the full sampling budget. Profile mode warms up with one sweep per chain. Imports and process startup are excluded.
 - R reports the excluded fit in `first_call_known_link_fit_s`, each run's `known_link_fit_s`, and `median_known_link_fit_s` across warm calls. Add a run's fit time to its `total_s` to recover the full elapsed time.
 - `runs` contains each warm measurement in seconds and the recovery statistics. The benchmark defaults to five fresh calls with the same seed. This measures timing noise for a fixed workload. Repeat with other seeds separately to assess sampling variability.
-- `median_s` and `mad_s` give the median and median absolute deviation of the warm totals. `ms_per_chain_iteration` is 1,000 times the median divided by chains times completed sweeps, including burn-in.
+- `ms_per_chain_iteration` gives the warm time per sweep, including burn-in. With multiple runs it uses the median total time. Only repeated runs report `median_s` and `mad_s`, the median and median absolute deviation of the warm totals.
 
 For a speedup, divide the baseline median by the new median for the same case, budget, data and machine. Compare each revision with its predecessor and with the uncompiled Python baseline. Record one change at a time and keep other jobs off the machine. For parallel scaling, keep the total draws fixed and distinguish multiple simultaneous chains from a faster single chain.
 
 ## Diagnose a warm call
 
-[Python phase timers](profile_engine.py) and the R adapter report the same fields in `runs[0]`. The first five rows below sum to `total_s` within timer precision.
+The [profiling worker](profile_engine.py) records [C phase timings](../linkage/_sampler.c#L240) during one warm call. In `runs[0]`, the first four rows below sum to `total_s` within timer precision.
 
 | Field | Package | R |
 |---|---|---|
 | `initialization_s` | Entry through first chain setup | Setup excluding the known-link fit |
-| `link_sampling_s` | [Ordinary sweep](../linkage/engine.py#L231) | [Previous assignment through final row draw](../research-prototype-files/checkAlgoMult.r#L349) |
-| `swap_sampling_s` | [Pairwise moves](../linkage/engine.py#L275) | Zero |
-| `parameter_sampling_s` | [Parameter updates](../linkage/engine.py#L340) | [Matched observations through final state draw](../research-prototype-files/checkAlgoMult.r#L444) |
+| `link_sampling_s` | [Link sweep](../linkage/_sampler.c#L104), including any [swaps](../linkage/_sampler.c#L151) | [Previous assignment through final row draw](../research-prototype-files/checkAlgoMult.r#L349) |
+| `parameter_sampling_s` | [Parameter updates](../linkage/_sampler.c#L215) | [Matched observations through final state draw](../research-prototype-files/checkAlgoMult.r#L444) |
 | `other_s` | Remaining bookkeeping, sample storage and later chain setup | Remaining loop and timing overhead |
 | `name_model_s` | Two ONS slice draws | [Stan refit and extraction](../research-prototype-files/checkAlgoMult.r#L452) |
 
-`name_model_s` is already included in `parameter_sampling_s`. It excludes initialization and is absent on the synthetic case. Python uses a monotonic nanosecond clock. R uses elapsed process wall time with coarser resolution.
+`name_model_s` is already included in `parameter_sampling_s`. It excludes initialization and is absent on the synthetic case. The Python worker and C sampler use monotonic clocks. R uses elapsed process wall time with coarser resolution.
 
-The Python worker replays the same seeded call to count ordinary candidate scores, scalar likelihood calls across all phases, batch calls, slice draws and density evaluations. It verifies that both passes produced identical samples. The extra counting pass keeps per-candidate wrappers out of the phase timings. R reports candidate scores and Stan fits from the fixed loop sizes, including the initialization fit.
+The R adapter also reports candidate scores and Stan fits from its fixed loop sizes. The C sampler collects only timings during profiling. Its timers are off in benchmark mode.
 
-Use `cProfile` or Linux `perf` for deeper investigations. Instrument the worker when isolating sampler costs. A whole-command profile also includes data preparation, compilation and subprocess startup. The phase hooks currently target the Python engine and need equivalent native timers when the loops move into C.
+Use `cProfile` or Linux `perf` for deeper investigations. Instrument the worker when isolating sampler costs. A whole-command profile also includes data preparation, compilation and subprocess startup.
 
 ## Check correctness separately
 

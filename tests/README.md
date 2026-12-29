@@ -19,6 +19,7 @@ Run these commands from the repository root after [installing the package](../RE
 ## Unit tests
 
 - [Engine](unit/test_engine.py) checks the link probabilities against small problems with known answers, including both swap methods. It also checks the parameter sampler, input validation and seeded chains.
+- [C sampler bindings](unit/test_bindings.py) check four seeded sweeps against saved Python draws, compare scalar and batched scoring, exercise concurrent calls and verify that phase timers leave the draws unchanged. They also check that invalid callbacks fail clearly.
 - [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
 - [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores.
 - [Distributions](unit/test_distributions.py) checks log densities and probability masses.
@@ -47,18 +48,18 @@ Both runs have 240 A rows, 1,200 B rows and 50 states. The fixed 200 links infor
 - **Mode accuracy** counts how often the most frequently sampled partner is the planted partner across the 40 unknown rows. The minimum is **38/40**, one fewer correct link than either R reference.
 - **Mean P(true)** averages the fraction of retained draws that visit the planted partner for each unknown row. The minimum is **0.95**, allowing roughly one row's worth of posterior mass below the lower R reference. A confidently wrong mode contributes very little to this metric.
 
-The Python sampler runs 4,000 sweeps and discards the first 2,000. R saved the initial state in column 1 and kept columns 2,000 through 4,000 inclusive. Python starts from fixed parameters and uses slice sampling for the two name coefficients. The R model estimates the name coefficients with Stan at each iteration. The tests compare recovery on the same inputs across these differences. They do not establish posterior convergence.
+The C sampler runs 4,000 sweeps and discards the first 2,000. R saved the initial state in column 1 and kept columns 2,000 through 4,000 inclusive. The package starts from fixed parameters and uses slice sampling for the two name coefficients. The R model estimates the name coefficients with Stan at each iteration. The tests compare recovery on the same inputs across these differences. They do not establish posterior convergence.
 
 ### Reference results
 
 These results used Python 3.14.10, NumPy 2.5.5 and Numba 0.68.1.
 
-| Dataset | Python correct | R correct | Python mean P(true) | R mean P(true) |
+| Dataset | Package correct | R correct | Package mean P(true) | R mean P(true) |
 | --- | ---: | ---: | ---: | ---: |
 | [010, two true partners outside the top five by name](../research-prototype-files/checkAlgoMult_runs/run_010/summary.txt) | 39/40 | 39/40 | 0.9736 | 0.9833 |
 | [011, all true partners ranked first by name](../research-prototype-files/checkAlgoMult_runs/run_011/summary.txt) | 39/40 | 39/40 | 0.9750 | 0.9750 |
 
-On run 010, the true partners of A rows 5 and 32 ranked 20th and 10th by name similarity (R row numbering). The Python model held both true links in all 2,000 retained draws. Both implementations missed row 6. The separate synthetic test recovered 12/12 links.
+On run 010, the true partners of A rows 5 and 32 ranked 20th and 10th by name similarity (R row numbering). The package held both true links in all 2,000 retained draws. Both implementations missed row 6. The separate synthetic test recovered 12/12 links.
 
 ### Why name precision differs
 

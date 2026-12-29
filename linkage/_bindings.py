@@ -1,0 +1,120 @@
+"""Bind Python-owned arrays and compiled callbacks for one C call per chain."""
+
+import ctypes as ct
+from contextvars import ContextVar
+from importlib.util import find_spec
+from time import perf_counter
+
+import numpy as np
+from numba import config
+from numba.core.registry import CPUDispatcher
+
+from . import _callbacks
+
+
+class Timers(ct.Structure):
+    """Accumulate phase times across chains. ONS profiles time the first two parameters separately."""
+    _fields_ = [
+        ("link_sampling_s", ct.c_double), ("parameter_sampling_s", ct.c_double),
+        ("prefix_s", ct.c_double), ("prefix_length", ct.c_int64),
+    ]
+
+
+timers = ContextVar("timers", default=None)
+
+
+class _Chain(ct.Structure):
+    """Field order matches Chain in _sampler.c. Pointers are borrowed."""
+    _fields_ = [(key, ct.c_int64) for key in (
+        "na", "nb", "niter", "p", "ngroups", "nunknown", "nswaps"
+    )] + [(key, ct.c_void_p) for key in (
+        "groups", "rows", "offsets", "positions", "unknown", "swap_rows", "swap_offsets",
+        "links", "partners", "candidates", "link_draws", "theta", "scores", "theta_draws",
+        "available", "updated", "rng", "data", "loglik", "prior", "batch", "update",
+    )] + [("timers", ct.POINTER(Timers))]
+
+
+_spec = find_spec("linkage._sampler")
+if _spec is None:
+    raise ImportError("Missing C sampler. Build the package with python -m pip install -e .")
+# CDLL releases the GIL until run_chain returns, including during model calls.
+_run = ct.CDLL(_spec.origin).run_chain
+_run.argtypes = [ct.POINTER(_Chain)]
+_run.restype = ct.c_char_p
+
+
+def validate_callbacks(loglik, log_prior, score_row, update_params):
+    """Reject uncompiled functions before calling the prior or building wrappers."""
+    if config.DISABLE_JIT:
+        raise RuntimeError("The C sampler requires Numba JIT. Unset NUMBA_DISABLE_JIT.")
+    for name, fn in (("loglik", loglik), ("log_prior", log_prior),
+                     ("score_row", score_row), ("update_params", update_params)):
+        if fn is None and name in ("score_row", "update_params"):
+            continue
+        if not isinstance(fn, CPUDispatcher):
+            raise TypeError(f"{name} must be compiled with Numba's @njit")
+
+
+def _pack(groups):
+    """Store ragged row lists as one contiguous array plus group boundaries."""
+    offsets = np.zeros(len(groups) + 1, dtype=np.int64)
+    np.cumsum([len(group) for group in groups], out=offsets[1:])
+    rows = np.concatenate(groups) if groups else np.empty(0, dtype=np.int64)
+    return rows, offsets
+
+
+class Sampler:
+    """Keep all shared arrays and compiled functions alive across chain calls."""
+
+    def __init__(self, ids, members, positions, unknown, swap_groups, data,
+                 loglik, log_prior, score_row, update_params):
+        self.groups = np.ascontiguousarray(ids, dtype=np.int64)
+        self.positions = positions
+        self.unknown = np.ascontiguousarray(unknown, dtype=np.int64)
+        self.rows, self.offsets = _pack(members)
+        self.swap_rows, self.swap_offsets = _pack(swap_groups)
+
+        # carray expects aligned C-order storage. Keep ndim even for scalars.
+        self.arrays = tuple(np.require(x, requirements=["C", "A"]) for x in data)
+        layout = tuple((x.dtype, x.ndim) for x in self.arrays)
+        self.shapes = tuple(np.asarray(x.shape, dtype=np.intp) for x in self.arrays)
+        self.data = np.array([(x.ctypes.data, shape.ctypes.data)
+                              for x, shape in zip(self.arrays, self.shapes)], dtype=np.uintp)
+        self.loglik = _callbacks.likelihood(loglik, layout)
+        self.prior = _callbacks.prior(log_prior)
+        self.batch = _callbacks.batch(score_row, layout) if score_row is not None else None
+        self.update = _callbacks.update(update_params, layout) if update_params is not None else None
+
+    def run(self, links, free, theta, rng, samples, parameters):
+        """Run one chain with private scratch space and an independent RNG."""
+        partners = np.empty_like(links)
+        candidates = np.empty(len(free) - len(links) + 1, dtype=np.int64)
+        scores = np.empty(len(candidates))
+        updated = np.empty(len(theta), dtype=np.uint8)
+        stats = timers.get()
+        chain = _Chain(
+            na=len(links), nb=len(free), niter=len(samples), p=len(theta),
+            ngroups=len(self.offsets) - 1, nunknown=len(self.unknown),
+            nswaps=len(self.swap_offsets) - 1,
+            groups=self.groups.ctypes.data, rows=self.rows.ctypes.data,
+            offsets=self.offsets.ctypes.data, positions=self.positions.ctypes.data,
+            unknown=self.unknown.ctypes.data, swap_rows=self.swap_rows.ctypes.data,
+            swap_offsets=self.swap_offsets.ctypes.data,
+            links=links.ctypes.data, partners=partners.ctypes.data,
+            candidates=candidates.ctypes.data, link_draws=samples.ctypes.data,
+            theta=theta.ctypes.data, scores=scores.ctypes.data,
+            theta_draws=parameters.ctypes.data, available=free.ctypes.data,
+            updated=updated.ctypes.data, rng=rng.bit_generator.ctypes.bit_generator,
+            data=self.data.ctypes.data, loglik=self.loglik.address, prior=self.prior.address,
+            batch=self.batch.address if self.batch else None,
+            update=self.update.address if self.update else None,
+            timers=ct.pointer(stats) if stats is not None else None,
+        )
+        if stats is not None and not hasattr(stats, "started"):
+            stats.started = perf_counter()
+        error = _run(ct.byref(chain))
+        if error:
+            message = error.decode()
+            if "raised an exception" in message:
+                raise RuntimeError(message)
+            raise ValueError(message)
