@@ -48,3 +48,12 @@ class ExampleRecoveryTest(unittest.TestCase):
     def test_gov_orgs_ons_all(self):
         """Check ONS link recovery with candidate lists and both callbacks."""
         self.check_example("gov_orgs_ons_all")
+
+    def test_gov_orgs_ons_cached(self):
+        self.check_example("gov_orgs_ons_cached")
+
+    def test_gov_orgs_ons_cached_updates(self):
+        self.check_example("gov_orgs_ons_cached_updates")
+
+    def test_gov_orgs_ons_cached_all(self):
+        self.check_example("gov_orgs_ons_cached_all")

@@ -29,15 +29,20 @@ Each command reads a prepared CSV and prints its predictions alongside the held-
 .venv/bin/python -m examples.gov_orgs_ons_sr_up
 .venv/bin/python -m examples.gov_orgs_ons_restriction
 .venv/bin/python -m examples.gov_orgs_ons_all
+.venv/bin/python -m examples.gov_orgs_ons_cached
+.venv/bin/python -m examples.gov_orgs_ons_cached_updates
+.venv/bin/python -m examples.gov_orgs_ons_cached_all
 ```
 
-The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The six ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. They default to 4,000 iterations. Append `--iterations 400` for a shorter run.
+The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The nine ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. They default to 4,000 iterations. Append `--iterations 400` for a shorter run.
+
+The three cached examples pass `model.score_row_cached` as the existing `score_row` argument. For each state, a candidate either has employees there or it doesn't. The scorer calculates the two possible contributions once per batch, accounting for any employees at sibling establishments. Each candidate then needs one lookup per state. The table is local to that call. See the [benchmark results](profiling/summary.md).
 
 [Gov Orgs ONS.csv](examples/Gov%20Orgs%20ONS.csv) supplies the institution names. Employment, group membership, errors and links are simulated. The two [experimental CSVs](examples/data/) are included. To regenerate both, run `.venv/bin/python -m examples.prepare_data`. The [preparation script](examples/prepare_data.py) keeps known links in `known_b` and evaluation labels in `true_b`. A value of `-1` excludes a row from that role.
 
 [Testing instructions](tests/README.md) cover unit tests, end-to-end example tests and comparisons against saved R runs. Only the R comparisons require `Rscript`.
 
-The [profiling guide](profiling/README.md) describes how to time the seven examples and compare the package with the sampler in `checkAlgoMult.r`.
+The [profiling guide](profiling/README.md) describes how to time the ten examples and compare the package with the sampler in `checkAlgoMult.r`.
 
 ## Restrict eligible pairs
 

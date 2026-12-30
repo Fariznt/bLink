@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 from importlib.metadata import version
 import json
 import os
@@ -72,8 +73,13 @@ def metadata():
     if info.exists():
         cpu = next((line.split(":", 1)[1].strip() for line in info.read_text().splitlines()
                     if line.startswith("model name")), cpu)
+    # A callback can change independently of both the sampler and the input CSV.
+    sources = [ROOT / "setup.py", ROOT / "linkage/_sampler.c"]
+    for folder in ("linkage", "profiling", "examples"):
+        sources.extend(sorted((ROOT / folder).glob("*.py")))
     return {
         "utc": datetime.now(timezone.utc).isoformat(), "commit": git("rev-parse", "HEAD"),
+        "source_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in sources},
         "git_status": git("status", "--porcelain", "--", ".", ":(exclude)profiling/results"),
         "platform": platform.platform(), "cpu": cpu, "logical_cpus": os.cpu_count(),
         "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,

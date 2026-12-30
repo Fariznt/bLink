@@ -12,6 +12,9 @@ ONS matches 240 A rows to 1,200 B rows using names and simulated employment. Of 
 | ONS batch scoring + custom updates | [`gov_orgs_ons_sr_up.py`](../examples/gov_orgs_ons_sr_up.py) | Use both callbacks and consider every available partner. |
 | ONS candidate restriction | [`gov_orgs_ons_restriction.py`](../examples/gov_orgs_ons_restriction.py) | Run ONS default with the ten closest names per row by trigram similarity, including ties and candidates shared by copies. |
 | ONS batch scoring + custom updates + candidate restriction | [`gov_orgs_ons_all.py`](../examples/gov_orgs_ons_all.py) | Use both callbacks with the same name-based candidate lists. |
+| ONS cached batch scoring | [`gov_orgs_ons_cached.py`](../examples/gov_orgs_ons_cached.py) | Reuse state scores across candidates and slice all parameters. |
+| ONS cached batch scoring + custom updates | [`gov_orgs_ons_cached_updates.py`](../examples/gov_orgs_ons_cached_updates.py) | Reuse state scores and draw 103 parameters directly. |
+| ONS cached batch scoring + custom updates + candidate restriction | [`gov_orgs_ons_cached_all.py`](../examples/gov_orgs_ons_cached_all.py) | Use cached scoring and custom updates with the same trigram lists. |
 | Synthetic | [`synthetic_simple.py`](../examples/synthetic_simple.py) | Match 12 noisy measurements to 32 possible partners and estimate one shared offset. |
 
 ## Profile key
@@ -40,6 +43,9 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS batch scoring + custom updates | 2,497.52 | 28.07 (88.98×) | 26.61 (1.05×) | 22.98 (1.16×) | 23.30 (0.99×) | 22.91 (1.02×) | 22.85 (1.00×) | 22.98 (0.99×) | 752.80 |
 | ONS candidate restriction | — | — | — | — | — | 42.81 | 35.25 (1.21×) | 31.25 (1.13×) | — |
 | ONS batch scoring + custom updates + candidate restriction | — | — | — | — | — | 2.74 | 2.71 (1.01×) | 2.64 (1.03×) | — |
+| ONS cached batch scoring | — | — | — | — | — | — | — | [33.99](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring.json) | — |
+| ONS cached batch scoring + custom updates | — | — | — | — | — | — | — | [3.77](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring-custom-updates.json) | — |
+| ONS cached batch scoring + custom updates + candidate restriction | — | — | — | — | — | — | — | [2.38](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | — |
 | Synthetic | 0.34763 | 0.25176 (1.38×) | 0.00457 (55.10×) | 0.00474 (0.96×) | 0.00435 (1.09×) | 0.00426 (1.02×) | 0.00457 (0.93×) | 0.00430 (1.06×) | — |
 
 ## ONS profiles · seconds per call · 1 chain × 10 sweeps
@@ -85,6 +91,9 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS batch scoring + custom updates + candidate restriction | Candidate lists | 0.0276 | 0.0125 | 0.0010 | 0.0039 | 0.0102 | 0.0100 | 0.0001 |
 | ONS batch scoring + custom updates + candidate restriction | Posterior reuse | 0.0272 | 0.0130 | 0.0009 | 0.0039 | 0.0094 | 0.0092 | 0.0000 |
 | ONS batch scoring + custom updates + candidate restriction | Adaptive widths | 0.0269 | 0.0124 | 0.0010 | 0.0040 | 0.0095 | 0.0093 | 0.0000 |
+| ONS cached batch scoring | [Adaptive widths](results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring.json) | 0.3196 | — | 0.0006 | 0.0288 | 0.2899 | 0.0084 | 0.0002 |
+| ONS cached batch scoring + custom updates | [Adaptive widths](results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring-custom-updates.json) | 0.0376 | — | 0.0006 | 0.0284 | 0.0085 | 0.0083 | 0.0001 |
+| ONS cached batch scoring + custom updates + candidate restriction | [Adaptive widths](results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | 0.0260 | 0.0145 | 0.0011 | 0.0012 | 0.0092 | 0.0090 | 0.0001 |
 
 ## Synthetic profiles · seconds per call · 2 chains × 500 sweeps
 

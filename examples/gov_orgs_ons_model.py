@@ -147,6 +147,35 @@ def score_row(a_rows, b_rows, pos, candidates, theta, data, out):
 
 
 @njit
+def score_row_cached(a_rows, b_rows, pos, candidates, theta, data, out):
+    """Reuse the two possible state contributions across all candidates in this call."""
+    dist, equal, tot_a, tot_b, nz_a, nz_b = data
+    mu = 1.0 / (1.0 + exp(-theta[0]))
+    base, total, present = _siblings(a_rows, b_rows, pos, mu, theta, data)
+    a = a_rows[pos]
+
+    # Siblings already cover some states. The candidate can only add coverage.
+    # Rebuild the table when the row, its siblings or theta may have changed.
+    n_states = len(present)
+    state_score = np.empty((n_states, 2))
+    for s in range(n_states):
+        for flag in range(2):
+            agree = (present[s] or flag == 1) == nz_a[a, s]
+            state_score[s, flag] = (bernoulli_logpmf(agree, theta[5 + s])
+                                    + bernoulli_logpmf(agree, theta[5 + n_states + s]))
+
+    log_total_a = log(max(tot_a[a], 1e-8))
+    for k, b in enumerate(candidates):
+        name = _name_score(dist[a, b], equal[a, b], mu, theta[1], theta[2])
+        residual = log_total_a - log(max(total + tot_b[b], 1e-8))
+        company = normal_logpdf(residual, theta[3], theta[4])
+        # Preserve the addition order in _company_score.
+        for s in range(n_states):
+            company += state_score[s, int(nz_b[b, s])]
+        out[k] = base + name + company
+
+
+@njit
 def _beta_draw(alpha, beta):
     """Keep a draw in the open interval even when it rounds to an endpoint."""
     draw = np.random.beta(alpha, beta)

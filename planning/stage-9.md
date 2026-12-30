@@ -2,7 +2,7 @@
 
 **Give each call a thread budget. Run independent chains first, then use spare cores to score the current row's candidates and the current proposal's groups.** Keep every random draw and every change to the matching in the original order. This speeds up both a fixed set of chains and a single long chain.
 
-Stage 9 covers three changes to the generic CPU engine and one separately measured optimization in the ONS example. Stage 10 profiles the completed CPU implementation. Keep the current Gibbs sweep, candidate order, inverse-CDF draw, swaps, cycles and slice sampler throughout. No new sampling algorithm or backend abstraction is needed.
+Stage 9 covers three changes to the generic CPU engine. The [cached ONS workloads](../profiling/summary.md) are already profiled on the serial engine. Stage 10 profiles the completed CPU implementation. Keep the current Gibbs sweep, candidate order, inverse-CDF draw, swaps, cycles and slice sampler throughout. No new sampling algorithm or backend abstraction is needed.
 
 **Decision for review.** May a threaded `score_row` receive a subset of the current candidates? I recommend yes when the caller opts into threading. The serial default keeps one call per row. The cache and both other forms of threading work with either decision.
 
@@ -58,14 +58,6 @@ The local, Git-ignored `scratch/stage9/` directory holds the original probe scri
 
 ## Implementation order
 
-### 9.0 · Cache ONS state contributions independently
-
-Make this a separate example-only change before tuning the engine. In [ONS score_row](../examples/gov_orgs_ons_model.py#L137), compute siblings as today. For each state, calculate the combined log contribution of both Bernoulli channels for each of two possible candidate flags, absent or present. The candidate loop then reads one entry per state and sums in the existing order. For the 50-state example this is a 50 × 2 table of doubles, 800 bytes per callback invocation.
-
-The table depends on the current parameters, A flags and sibling links. Keep it local to one callback invocation, including when a worker handles only a chunk. Leave the generic engine, scalar `loglik`, and parameter updates alone. No shared cache, invalidation scheme or extra callback is required.
-
-Before moving on, compare the original and cached callbacks on one thread. Extend the [model tests](../tests/unit/test_model.py) to cover both candidate flags, sibling presence, different state counts, changes to parameters between calls, and one-candidate lists. Verify that scoring chunks and concatenating the results reproduces full-row scores. Keep the original revision available for the Stage 10 comparison.
-
 ### 9.1 · Run chains concurrently and measure wall time
 
 Add a keyword-only `n_threads=1` to [link](../linkage/engine.py#L254). Keep `n_chains` purely statistical. Never create extra chains, shorten burn-in or split iterations across workers. With budget T and C chains, use at most min(T, C) chain workers. Once the native loops land, give each active chain floor(T / min(T, C)) threads **including** its caller. Leave remainders idle initially. For example, four chains with eight threads use four teams of two.
@@ -101,8 +93,8 @@ The probe skipped candidate loops under 128 entries and always threaded density.
 
 ## Stage 10 acceptance plan
 
-- Measure each implementation step separately. For the three ONS workloads with batch scoring, repeat the four-way comparison above using the packaged engine. Compare thread counts with the same callback and compare callbacks at the same thread count. Keep default ONS as the main measure of generic engine speedup.
-- Extend the [benchmark driver](../profiling/benchmark.py) with chain and thread budgets, actual team sizes, build flags and separate controls for the two native loops during experiments. Keep the seven original cases, their timing boundaries and five warm repeats. Report cold calls, warm median and dispersion, elapsed time per single-chain sweep, and aggregate sweeps per second for fixed multi-chain work.
+- Measure each implementation step separately. For the three pairs of original and cached ONS workloads, repeat the four-way comparison above using the packaged engine. Compare thread counts with the same callback and compare callbacks at the same thread count. Keep default ONS as the main measure of generic engine speedup.
+- Extend the [benchmark driver](../profiling/benchmark.py) with chain and thread budgets, actual team sizes, build flags and separate controls for the two native loops during experiments. Keep the same timing boundaries and five warm repeats for each selected workload. Report cold calls, warm median and dispersion, elapsed time per single-chain sweep, and aggregate sweeps per second for fixed multi-chain work.
 - Sweep 1, 2, 4 and 8 threads, with 16 as a check on simultaneous multithreading. Repeat longer runs with swaps, include cheap wide and large sparse cases, and check peak memory. Proposed goals on this machine are at least 3× on one default ONS chain and 5× on eight fixed chains, with serial and tiny workloads within 5% of baseline after accounting for noise.
 - Extend [binding tests](../tests/unit/test_bindings.py) across worker counts, including more chains than workers, custom RNG updates, scalar and batch paths, ties, partial chunks, all-fixed links, equal-size swaps, restricted cycles, invalid scores and callback errors. Compare full seeded arrays and tuning on the same build. Keep the [existing accuracy gates](../tests/README.md).
 - Investigate the earlier seed disagreement separately. Compare per-chain link frequencies before pooling, parameter diagnostics and effective samples per second on longer runs. Identical seeded output isolates scheduling errors. It cannot establish convergence.

@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from examples.gov_orgs_ons_model import log_prior, loglik, score_row, update_params
+from examples.gov_orgs_ons_model import log_prior, loglik, score_row, score_row_cached, update_params
 from linkage import link
 
 
@@ -41,14 +41,37 @@ class ModelTest(unittest.TestCase):
                 self.assertAlmostEqual(out[i], expected)
         np.testing.assert_array_equal(self.partners, [0, 1])
 
+    def test_cached_scores(self):
+        """The table must follow the current parameters, sibling coverage and candidate order."""
+        changed = self.theta.copy()
+        changed[5:] = [0.1, 0.8, 0.3, 0.55]
+        for pos in range(2):
+            for partners in (self.partners, np.array([2, 0])):
+                sibling = partners[1 - pos]
+                candidates = np.array([b for b in (2, 1, 0) if b != sibling])
+                for theta in (self.theta, changed):
+                    args = self.rows, partners, pos, candidates, theta, self.data
+                    expected = np.empty(len(candidates))
+                    actual = np.empty_like(expected)
+                    score_row(*args, expected)
+                    score_row_cached(*args, actual)
+                    np.testing.assert_array_equal(actual, expected)
+                    for i in range(len(candidates)):
+                        single = np.empty(1)
+                        score_row_cached(self.rows, partners, pos, candidates[i:i + 1],
+                                         theta, self.data, single)
+                        self.assertEqual(single[0], expected[i])
+
     def test_optional_callbacks(self):
-        """Exercise all four combinations, including slicing every parameter."""
+        """Compare all three scoring paths with and without custom parameter updates."""
         for update in (None, update_params):
             args = dict(groups=[42, 42], known_links=[-1, 1], seed=9, update_params=update)
             scalar = link(loglik, log_prior, self.data, 2, 3, self.theta, 10, **args)
-            batched = link(loglik, log_prior, self.data, 2, 3, self.theta, 10,
-                           score_row=score_row, **args)
-            np.testing.assert_array_equal(scalar.links, batched.links)
-            np.testing.assert_array_equal(scalar.theta, batched.theta)
+            for scorer in (score_row, score_row_cached):
+                batched = link(loglik, log_prior, self.data, 2, 3, self.theta, 10,
+                               score_row=scorer, **args)
+                np.testing.assert_array_equal(scalar.links, batched.links)
+                np.testing.assert_array_equal(scalar.theta, batched.theta)
+                self.assertEqual(scalar.tuning, batched.tuning)
             self.assertTrue((scalar.links[:, :, 1] == 1).all())
             self.assertTrue((np.ptp(scalar.theta[0], axis=0) > 0).all())

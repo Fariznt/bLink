@@ -25,6 +25,7 @@ class Workload:
     iterations: int = 10
     chains: int = 1
     seed: int = 1
+    cached_score_row: bool = False
 
 
 # The R prototype scores candidate batches and uses model-specific updates.
@@ -37,6 +38,10 @@ WORKLOADS = {
     R_WORKLOAD: Workload(True, True),  # gov_orgs_ons_sr_up
     "ons-candidate-restriction": Workload(False, False, top_k=10),  # gov_orgs_ons_restriction
     "ons-batch-scoring-custom-updates-candidate-restriction": Workload(True, True, top_k=10),  # gov_orgs_ons_all
+    "ons-cached-batch-scoring": Workload(True, False, cached_score_row=True),
+    "ons-cached-batch-scoring-custom-updates": Workload(True, True, cached_score_row=True),
+    "ons-cached-batch-scoring-custom-updates-candidate-restriction": Workload(
+        True, True, top_k=10, cached_score_row=True),
     SYNTHETIC: Workload(False, False, iterations=500, chains=2, seed=7),
 }
 

@@ -37,10 +37,11 @@ def inputs(config, path):
             start = config["ons_name_start"]
             theta0 = ons.THETA0.copy()
             theta0[:3] = start["intercept"], start["precision"], start["p_exact"]
+            scorer = ons.score_row_cached if config.get("cached_score_row") else ons.score_row
             options.update(loglik=ons.loglik, log_prior=ons.log_prior, data=data,
                            n_a=len(data[2]), n_b=len(data[3]), theta0=theta0,
                            groups=arrays["groups"], known_links=arrays["known"],
-                           score_row=ons.score_row if config["score_row"] else None,
+                           score_row=scorer if config["score_row"] else None,
                            update_params=ons.update_params if config["update_params"] else None)
         return options, arrays["truth"]
 

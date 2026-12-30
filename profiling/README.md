@@ -12,7 +12,7 @@ Run commands from the repository root using the [project environment](../README.
 The package always uses the C sampler with Numba callbacks. Run the [R prototype](#measure-checkalgomultr) separately with the label `r`. For custom result labels, `--backend` accepts `package` (the default) or `r`.
 
 ```sh
-# Time all seven workloads.
+# Time all ten workloads.
 .venv/bin/python -m profiling.benchmark local
 
 # Collect C phase times.
@@ -23,19 +23,33 @@ Each workload runs in a fresh child process. The parent prepares inputs outside 
 
 ## Workload definitions
 
-[workloads.py](workloads.py) fixes the settings. The six ONS cases vary the optional callbacks and use of candidate lists. ONS default measures the cost for a caller who supplies only the likelihood and prior.
+[workloads.py](workloads.py) fixes the settings. The nine ONS cases vary the optional callbacks and use of candidate lists. ONS default measures the cost for a caller who supplies only the likelihood and prior.
 
-| Workload | Command-line name | `score_row` | `update_params` | Chains × completed sweeps | Seed |
-|---|---|---|---|---|---|
-| ONS default | `ons-default` | No | No | 1 × 10 | 1 |
-| ONS batch scoring | `ons-batch-scoring` | Yes | No | 1 × 10 | 1 |
-| ONS custom updates | `ons-custom-updates` | No | Yes | 1 × 10 | 1 |
-| ONS batch scoring + custom updates | `ons-batch-scoring-custom-updates` | Yes | Yes | 1 × 10 | 1 |
-| ONS candidate restriction | `ons-candidate-restriction` | No | No | 1 × 10 | 1 |
-| ONS batch scoring + custom updates + candidate restriction | `ons-batch-scoring-custom-updates-candidate-restriction` | Yes | Yes | 1 × 10 | 1 |
-| Synthetic | `synthetic` | No | No | 2 × 500 | 7 |
+| Workload | Command-line name | `score_row` | `update_params` | Restriction | Chains × completed sweeps | Seed |
+|---|---|---|---|---|---|---|
+| ONS default | `ons-default` | No | No | No | 1 × 10 | 1 |
+| ONS batch scoring | `ons-batch-scoring` | Yes | No | No | 1 × 10 | 1 |
+| ONS custom updates | `ons-custom-updates` | No | Yes | No | 1 × 10 | 1 |
+| ONS batch scoring + custom updates | `ons-batch-scoring-custom-updates` | Yes | Yes | No | 1 × 10 | 1 |
+| ONS candidate restriction | `ons-candidate-restriction` | No | No | Yes | 1 × 10 | 1 |
+| ONS batch scoring + custom updates + candidate restriction | `ons-batch-scoring-custom-updates-candidate-restriction` | Yes | Yes | Yes | 1 × 10 | 1 |
+| ONS cached batch scoring | `ons-cached-batch-scoring` | Cached | No | No | 1 × 10 | 1 |
+| ONS cached batch scoring + custom updates | `ons-cached-batch-scoring-custom-updates` | Cached | Yes | No | 1 × 10 | 1 |
+| ONS cached batch scoring + custom updates + candidate restriction | `ons-cached-batch-scoring-custom-updates-candidate-restriction` | Cached | Yes | Yes | 1 × 10 | 1 |
+| Synthetic | `synthetic` | No | No | No | 2 × 500 | 7 |
 
-The original two-callback case maps to `gov_orgs_ons_sr_up`. The new restricted cases map to `gov_orgs_ons_restriction` and `gov_orgs_ons_all`. Their timers start before calling `trigram_candidates` on the names and include index construction, ranking, grouping and the full call to `link`. They keep the ten best matches including ties for each unknown row, pool candidates among copies, and reserve the known links. All cases still use the same precomputed model arrays.
+The original two-callback case maps to `gov_orgs_ons_sr_up` and remains the R comparison. The three cached workloads substitute `score_row_cached` for `score_row` in the [ONS model](../examples/gov_orgs_ons_model.py). Compare each one to the ordinary batch workload with the same updates and restriction. The JSON configuration records `cached_score_row` for these runs. Older files without this field use the original scorer when batch scoring is enabled.
+
+To repeat just the cached benchmarks, run the command below. Add `--profile` for the phase timings.
+
+```sh
+.venv/bin/python -m profiling.benchmark local \
+    --workload ons-cached-batch-scoring \
+    --workload ons-cached-batch-scoring-custom-updates \
+    --workload ons-cached-batch-scoring-custom-updates-candidate-restriction
+```
+
+All three restricted workloads use the same timing boundary. Their timers start before calling `trigram_candidates` on the names and include index construction, ranking, grouping and the full call to `link`. They keep the ten best matches including ties for each unknown row, pool candidates among copies, and reserve the known links. All cases still use the same precomputed model arrays.
 
 Every ONS workload uses [the same three name parameters](workloads.py) from the [R initialization](../research-prototype-files/checkAlgoMult.r#L289) on 200 known links with seed 1. The package takes the logit intercept, precision and exact-match probability. The other 102 parameters already match. `--seed` changes the chain's random stream while keeping these values fixed. Initial link assignments can differ across implementations.
 
@@ -69,7 +83,7 @@ R still fits the known links once per call to preserve its random draw sequence.
 
 Each invocation creates `profiling/results/<name>/<UTC timestamp>/`. Each completed workload writes one JSON file, such as `benchmark-ons-default.json` or `profile-ons-batch-scoring-custom-updates.json`. The [summary](summary.md) holds findings and links to selected records. Compare records as needed with a shell command or a short analysis using the JSON files.
 
-- `metadata` records the source revision and worktree status, invocation, CPU and affinity, platform, library versions, thread limits and compiler environment variables. The R worker adds R and Stan versions. The driver requests one thread from common math libraries and Numba.
+- `metadata` records the source revision and worktree status, source file hashes, invocation, CPU and affinity, platform, library versions, thread limits and compiler environment variables. The R worker adds R and Stan versions. The driver requests one thread from common math libraries and Numba.
 - `config` records the dataset and prepared array hashes, workload, seed, chain length, burn-in, callback settings and mode.
 - `first_call_s` measures the first sampler call in a fresh worker, including any JIT compilation. Benchmark mode uses the full sampling budget. Profile mode warms up with one sweep per chain. Imports and process startup are excluded.
 - R reports the excluded fit in `first_call_known_link_fit_s`, each run's `known_link_fit_s`, and `median_known_link_fit_s` across warm calls. Add a run's fit time to its `total_s` to recover the full elapsed time.
