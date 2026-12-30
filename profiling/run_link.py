@@ -9,9 +9,9 @@ from time import perf_counter_ns
 import numpy as np
 
 from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
-from linkage import link
+from linkage import _bindings, link
 from linkage.preprocessing import trigram_candidates
-from .workloads import LARGE, SYNTHETIC
+from profiling.workloads import LARGE, SYNTHETIC
 
 
 def inputs(config, path):
@@ -87,7 +87,7 @@ def grade(result, options, truth):
             "mean_p_true": float((links[:, result.burn_in:, rows] == truth[rows]).mean())}
 
 
-def main(request, response):
+def main(request, response, paired=False):
     """Read a JSON request and write wall times, diagnostics and recovery metrics."""
     config = json.loads(request.read_text())
     kwargs, truth = inputs(config, request.parent / config["arrays"])
@@ -120,12 +120,16 @@ def main(request, response):
 
     runs = []
     for _ in range(config["repeats"]):
+        if paired:
+            # The other build stays idle. Keep coordination outside the timer.
+            print("ready", flush=True)
+            input()
         start = perf_counter_ns()
         if config["top_k"] is not None:
             kwargs["candidates"] = build_candidates()
             blocking_s = (perf_counter_ns() - start) / 1e9
         if profile:
-            from .profile_engine import profile_chain_runs
+            from profiling.profile_engine import profile_chain_runs
             result, trial = profile_chain_runs(kwargs, config["case"] not in (SYNTHETIC, LARGE))
             if config["top_k"] is not None:
                 trial["total_s"] += blocking_s
@@ -139,18 +143,24 @@ def main(request, response):
         runs.append(trial)
         del result
 
+    if paired:
+        print("done", flush=True)
+        input()
     peak = None
     if sys.platform in ("linux", "darwin"):
         import resource
         peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         if sys.platform == "linux":
             peak *= 1024
-    response.write_text(json.dumps({"runs": runs, "engine": "c",
-                                    "peak_rss_bytes": peak,
-                                    "chain_workers": min(config["threads"], config["chains"]),
-                                    "first_call_s": first_s,
-                                    "first_call_iterations": warmup["n_iter"]}, allow_nan=False))
+    workers = min(config["threads"], config["chains"])
+    result = dict(runs=runs, engine="c", peak_rss_bytes=peak, chain_workers=workers,
+                  first_call_s=first_s, first_call_iterations=warmup["n_iter"])
+    # The Level 1 checkout used for comparisons predates candidate threading.
+    if hasattr(_bindings, "OPENMP"):
+        result.update(threads_per_chain=config["threads"] // workers, openmp=_bindings.OPENMP,
+                      min_candidates_per_worker=_bindings.MIN_CANDIDATES_PER_WORKER)
+    response.write_text(json.dumps(result, allow_nan=False))
 
 
 if __name__ == "__main__":
-    main(*map(Path, sys.argv[1:]))
+    main(Path(sys.argv[1]), Path(sys.argv[2]), paired=sys.argv[3:] == ["--paired"])

@@ -20,6 +20,7 @@ Run these commands from the repository root after [installing the package](../RE
 
 - [Engine](unit/test_engine.py) checks the link probabilities against small problems with known answers, including both swap methods. It also checks the parameter sampler, input validation and seeded chains.
 - [C sampler bindings](unit/test_bindings.py) check four seeded sweeps against saved Python draws, compare scalar and batched scoring, exercise concurrent calls and queued chains with random updates and verify that phase timers leave the draws unchanged. They also check that invalid callbacks fail clearly.
+- [Candidate threading](unit/test_parallel_candidates.py) checks uneven batches, equal thread allocation, scalar and batched draws, restrictions, callbacks that fail in a worker, and rejection of undersized OpenMP teams.
 - [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
 - [Profiling workloads](unit/test_workloads.py) check thread and chain counts, both synthetic datasets and the callback choices in the ONS examples.
 - [Restricted matching](unit/test_candidates.py) checks eligibility and assignments that require a three-way rotation.

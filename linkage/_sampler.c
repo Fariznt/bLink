@@ -4,6 +4,14 @@
 #include <stdint.h>
 #include <string.h>
 #include <numpy/random/bitgen.h>
+#ifndef _OPENMP
+#error "The linkage sampler requires a compiler with OpenMP enabled"
+#endif
+#include <omp.h>
+
+int openmp_version(void) {
+    return _OPENMP;
+}
 
 /* libnpyrandom's scalar distributions. Its full distributions.h also
    depends on the Python development headers, which ctypes doesn't need. */
@@ -44,7 +52,7 @@ double *beta_cache(void) {
 
 typedef struct {
     double links, parameters, prefix;
-    Index prefix_length;
+    Index prefix_length, parallel_rows, peak_workers;
 } Timers;
 
 typedef struct {
@@ -70,6 +78,9 @@ typedef struct {
     SliceState *slices;
     Index tune, tuned;
     Timers *timers;
+    Index *scratch;
+    Index min_candidates_per_worker;
+    int workers;
 } Chain;
 
 static double uniform(Chain *c) {
@@ -121,6 +132,61 @@ static Error likelihood(Chain *c, Index group, double *out) {
     return NULL;
 }
 
+/* One contiguous slice of a row. The batch callback only reads partners.
+   Scalar scoring substitutes each candidate in a private partner vector. */
+static int score_chunk(Chain *c, Index start, Index n, Index pos, Index *partners,
+                       Index first, Index end) {
+    if (c->batch) {
+        for (Index k = first; k < end; ++k) c->scores[k] = NAN;
+        return c->batch(c->rows + start, partners, n, pos, c->candidates + first,
+                        end - first, c->theta, c->p, c->data, c->scores + first);
+    }
+    for (Index k = first; k < end; ++k) {
+        partners[pos] = c->candidates[k];
+        if (!c->loglik(c->rows + start, partners, n, c->theta, c->p, c->data, c->scores + k))
+            return 0;
+    }
+    return 1;
+}
+
+static Error score_candidates(Chain *c, Index start, Index n, Index pos, Index count) {
+    Index *partners = c->partners + start;
+    int failed = 0;
+    /* Eligibility can change after every draw. Size the team for this row. */
+    if (c->workers > 1 && count >= 2 * c->min_candidates_per_worker) {
+        Index limit = count / c->min_candidates_per_worker;
+        int requested = limit < c->workers ? (int)limit : c->workers;
+        int actual = 0;
+        #pragma omp parallel num_threads(requested) reduction(|:failed)
+        {
+            int id = omp_get_thread_num(), team = omp_get_num_threads();
+            if (id == 0) actual = team;
+            if (team == requested) {
+                Index width = count / team, extra = count % team;
+                Index first = id * width + (id < extra ? id : extra);
+                Index end = first + width + (id < extra);
+                Index *local = partners;
+                if (!c->batch) {
+                    local = c->scratch + id * n;
+                    memcpy(local, partners, n * sizeof(Index));
+                }
+                failed |= !score_chunk(c, start, n, pos, local, first, end);
+            }
+        }
+        if (actual != requested)
+            return "OpenMP could not supply the requested candidate threads. Check OMP_THREAD_LIMIT and OMP_DYNAMIC.";
+        if (c->timers) {
+            c->timers->parallel_rows++;
+            if (actual > c->timers->peak_workers) c->timers->peak_workers = actual;
+        }
+    } else {
+        failed = !score_chunk(c, start, n, pos, partners, 0, count);
+    }
+    /* All chunks call the same function. Report failure only after joining. */
+    if (failed) return c->batch ? "score_row raised an exception" : "loglik raised an exception";
+    return NULL;
+}
+
 static Error sweep(Chain *c) {
     for (Index i = 0; i < c->nunknown; ++i) {
         Index a = c->unknown[i], g = c->groups[a], pos = c->positions[a];
@@ -140,17 +206,7 @@ static Error sweep(Chain *c) {
         }
 
         gather(c, g);
-        if (c->batch) {
-            for (Index k = 0; k < count; ++k) c->scores[k] = NAN;
-            if (!c->batch(c->rows + start, c->partners + start, n, pos, c->candidates,
-                          count, c->theta, c->p, c->data, c->scores))
-                return "score_row raised an exception";
-        } else {
-            for (Index k = 0; k < count; ++k) {
-                c->partners[start + pos] = c->candidates[k];
-                CHECK(likelihood(c, g, &c->scores[k]));
-            }
-        }
+        CHECK(score_candidates(c, start, n, pos, count));
         Index k;
         CHECK(draw(c, c->scores, count, &k));
         c->links[a] = c->candidates[k];

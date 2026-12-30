@@ -67,12 +67,12 @@ def arguments():
     return args
 
 
-def metadata():
+def metadata(root=ROOT):
     """Record the source revision, hardware and software used for this invocation."""
     def git(*args):
         """Read repository metadata when Git is available."""
         try:
-            return subprocess.check_output(["git", *args], cwd=ROOT, text=True,
+            return subprocess.check_output(["git", *args], cwd=root, text=True,
                                            stderr=subprocess.DEVNULL).strip()
         except (OSError, subprocess.CalledProcessError):
             return None
@@ -83,12 +83,12 @@ def metadata():
         cpu = next((line.split(":", 1)[1].strip() for line in info.read_text().splitlines()
                     if line.startswith("model name")), cpu)
     # A callback can change independently of both the sampler and the input CSV.
-    sources = [ROOT / "setup.py", ROOT / "linkage/_sampler.c"]
+    sources = [root / "setup.py", root / "linkage/_sampler.c"]
     for folder in ("linkage", "profiling", "examples"):
-        sources.extend(sorted((ROOT / folder).glob("*.py")))
+        sources.extend(sorted((root / folder).glob("*.py")))
     return {
         "utc": datetime.now(timezone.utc).isoformat(), "commit": git("rev-parse", "HEAD"),
-        "source_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in sources},
+        "source_sha256": {str(p.relative_to(root)): sha256(p.read_bytes()).hexdigest() for p in sources},
         "git_status": git("status", "--porcelain", "--", ".", ":(exclude)profiling/results"),
         "platform": platform.platform(), "cpu": cpu, "logical_cpus": os.cpu_count(),
         "affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
@@ -119,7 +119,11 @@ def measure(config, directory):
     result = json.loads(response.read_text())
     response.unlink()
 
-    # Include discarded sweeps in the work count. Timing is over all chains.
+    return summarize(config, result)
+
+
+def summarize(config, result):
+    """Include discarded sweeps in the work count. Timing is over all chains."""
     if len(result["runs"]) != config["repeats"]:
         raise ValueError("Incomplete worker response")
     sweeps = config["iterations"] * config["chains"]

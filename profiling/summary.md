@@ -6,8 +6,8 @@ ONS matches 240 A rows to 1,200 B rows using names and simulated employment. Of 
 
 | Workload | Example | What the sampler does |
 |---|---|---|
-| ONS default | [`gov_orgs_ons.py`](../examples/gov_orgs_ons.py) | Score one available B row at a time and slice-sample all 105 parameters. |
-| ONS batch scoring | [`gov_orgs_ons_score_row.py`](../examples/gov_orgs_ons_score_row.py) | Call `score_row` once per unknown A row to score all its available partners together. |
+| ONS default | [`gov_orgs_ons.py`](../examples/gov_orgs_ons.py) | Call `loglik` for each candidate and slice-sample all 105 parameters. |
+| ONS batch scoring | [`gov_orgs_ons_score_row.py`](../examples/gov_orgs_ons_score_row.py) | Call `score_row` to score a batch of available partners. |
 | ONS custom updates | [`gov_orgs_ons_update_params.py`](../examples/gov_orgs_ons_update_params.py) | Use `update_params` to draw 103 parameters directly and slice-sample the two name coefficients. |
 | ONS batch scoring + custom updates | [`gov_orgs_ons_sr_up.py`](../examples/gov_orgs_ons_sr_up.py) | Use both callbacks and consider every available partner. |
 | ONS candidate restriction | [`gov_orgs_ons_restriction.py`](../examples/gov_orgs_ons_restriction.py) | Run ONS default with the ten closest names per row by trigram similarity, including ties and candidates shared by copies. |
@@ -35,7 +35,8 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | [Candidate lists](results/S7-3-candidates/20261229T133222.078009Z/) | Check each A row’s allowed B partners with Python sets and sample only from its list when supplied. | `fe644cf + changes` |
 | [Posterior reuse](results/S7-4-reuse/20261229T133327.933217Z/) | Reuse the accepted log posterior when updating the next parameter in the same sweep. | `fe644cf + changes` |
 | [Adaptive widths](results/S7-5-adaptive/20261229T185918.600000Z/) | Adjust each parameter’s initial slice width using its expansion and shrinkage counts during burn-in. | `fe644cf + changes` |
-| [Parallel chains](results/S9-1-chains/) | Run independent chains concurrently, one thread per chain. | `918e580 + changes` |
+| [Parallel chains](results/S9-1-chains/) | Run independent chains concurrently, one thread per chain. | `aeae246` |
+| [Parallel candidates](results/S9-2-candidates/) | Split eligible partners across threads with at least 32 candidates per worker. | `aeae246 + changes` |
 
 ## Warm benchmarks · median ms per sweep · 5 runs · speedup over the previous profile
 
@@ -52,22 +53,28 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS cached batch scoring + custom updates + candidate restriction | — | — | — | — | — | — | — | [2.38](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | — |
 | Synthetic | 0.34763 | 0.25176 (1.38×) | 0.00457 (55.10×) | 0.00474 (0.96×) | 0.00435 (1.09×) | 0.00426 (1.02×) | 0.00457 (0.93×) | 0.00430 (1.06×) | — |
 
-## CPU parallelism · median ms per call · 5 runs · speedup over the previous profile
+## CPU parallelism · median ms per call · speedup over the previous profile
 
-| Workload | Chains × sweeps | Adaptive widths (serial) | Parallel chains (8 threads) |
-|---|---:|---:|---:|
-| ONS default | 1 × 10 | [582.46](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-ons-default.json) | [583.92](results/S9-1-chains/20261230T023814.330309Z/benchmark-ons-default.json) (1.00×) |
-| ONS default | 4 × 10 | [2,368.24](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-ons-default.json) | [597.88](results/S9-1-chains/20261230T023842.826957Z/benchmark-ons-default.json) (3.96×) |
-| ONS default | 8 × 10 | [4,757.43](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-ons-default.json) | [621.79](results/S9-1-chains/20261230T023911.321390Z/benchmark-ons-default.json) (7.65×) |
-| ONS cached + updates + restriction | 1 × 10 | [23.60](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [23.99](results/S9-1-chains/20261230T023814.330309Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (0.98×) |
-| ONS cached + updates + restriction | 4 × 10 | [53.43](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [25.71](results/S9-1-chains/20261230T023842.826957Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (2.08×) |
-| ONS cached + updates + restriction | 8 × 10 | [92.51](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [31.30](results/S9-1-chains/20261230T023911.321390Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (2.96×) |
-| Synthetic | 1 × 500 | [2.25](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-synthetic.json) | [2.37](results/S9-1-chains/20261230T023814.330309Z/benchmark-synthetic.json) (0.95×) |
-| Synthetic | 4 × 500 | [8.52](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-synthetic.json) | [3.01](results/S9-1-chains/20261230T023842.826957Z/benchmark-synthetic.json) (2.83×) |
-| Synthetic | 8 × 500 | [16.66](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-synthetic.json) | [3.97](results/S9-1-chains/20261230T023911.321390Z/benchmark-synthetic.json) (4.19×) |
-| Large synthetic | 1 × 50 | [135.74](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-synthetic-large.json) | [135.85](results/S9-1-chains/20261230T023814.330309Z/benchmark-synthetic-large.json) (1.00×) |
-| Large synthetic | 4 × 50 | [538.76](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-synthetic-large.json) | [139.47](results/S9-1-chains/20261230T023842.826957Z/benchmark-synthetic-large.json) (3.86×) |
-| Large synthetic | 8 × 50 | [1,076.72](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-synthetic-large.json) | [145.53](results/S9-1-chains/20261230T023911.321390Z/benchmark-synthetic-large.json) (7.40×) |
+Eight threads. Starting with the retimed parallel chains column, we use one logical CPU per physical core. The last two columns use [12 or 60 alternating pairs](README.md#candidate-scoring). **Bold** marks runs that split candidate lists.
+
+| Workload | Chains × sweeps | Adaptive widths (serial) | Parallel chains | Parallel chains (retimed) | Parallel candidates |
+|---|---:|---:|---:|---:|---:|
+| ONS default | 1 × 10 | [582.46](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-ons-default.json) | [583.92](results/S9-1-chains/20261230T023814.330309Z/benchmark-ons-default.json) (1.00×) | [471.67](results/S9-1-chains/20261230T202240.237888Z/benchmark-ons-default.json) | [275.09](results/S9-2-candidates/20261230T202240.237888Z/benchmark-ons-default.json) (**1.71×**) |
+| ONS default | 4 × 10 | [2,368.24](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-ons-default.json) | [597.88](results/S9-1-chains/20261230T023842.826957Z/benchmark-ons-default.json) (3.96×) | [503.07](results/S9-1-chains/20261230T202446.842844Z/benchmark-ons-default.json) | [394.26](results/S9-2-candidates/20261230T202446.842844Z/benchmark-ons-default.json) (**1.28×**) |
+| ONS default | 8 × 10 | [4,757.43](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-ons-default.json) | [621.79](results/S9-1-chains/20261230T023911.321390Z/benchmark-ons-default.json) (7.65×) | [566.25](results/S9-1-chains/20261230T202541.382887Z/benchmark-ons-default.json) | [566.96](results/S9-2-candidates/20261230T202541.382887Z/benchmark-ons-default.json) (1.00×) |
+| ONS batch scoring | 1 × 10 | [501.62](results/S7-5-adaptive/20261229T185841.038810Z/benchmark-ons-batch-scoring.json) | — | [413.07](results/S9-1-chains/20261230T202240.237888Z/benchmark-ons-batch-scoring.json) | [270.94](results/S9-2-candidates/20261230T202240.237888Z/benchmark-ons-batch-scoring.json) (**1.52×**) |
+| ONS cached batch scoring | 1 × 10 | [339.87](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring.json) | — | [260.90](results/S9-1-chains/20261230T202240.237888Z/benchmark-ons-cached-batch-scoring.json) | [241.76](results/S9-2-candidates/20261230T202240.237888Z/benchmark-ons-cached-batch-scoring.json) (**1.08×**) |
+| ONS custom updates | 1 × 10 | [306.78](results/S7-5-adaptive/20261229T185841.038810Z/benchmark-ons-custom-updates.json) | — | [252.12](results/S9-1-chains/20261230T202240.237888Z/benchmark-ons-custom-updates.json) | [45.70](results/S9-2-candidates/20261230T202240.237888Z/benchmark-ons-custom-updates.json) (**5.52×**) |
+| ONS candidate restriction | 1 × 10 | [312.47](results/S7-5-adaptive/20261229T185841.038810Z/benchmark-ons-candidate-restriction.json) | — | [258.21](results/S9-1-chains/20261230T202240.237888Z/benchmark-ons-candidate-restriction.json) | [258.53](results/S9-2-candidates/20261230T202240.237888Z/benchmark-ons-candidate-restriction.json) (1.00×) |
+| ONS cached + updates + restriction | 1 × 10 | [23.60](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [23.99](results/S9-1-chains/20261230T023814.330309Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (0.98×) | [19.52](results/S9-1-chains/20261230T202240.237888Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [19.73](results/S9-2-candidates/20261230T202240.237888Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (0.99×) |
+| ONS cached + updates + restriction | 4 × 10 | [53.43](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [25.71](results/S9-1-chains/20261230T023842.826957Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (2.08×) | [21.28](results/S9-1-chains/20261230T202446.842844Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [21.46](results/S9-2-candidates/20261230T202446.842844Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (0.99×) |
+| ONS cached + updates + restriction | 8 × 10 | [92.51](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [31.30](results/S9-1-chains/20261230T023911.321390Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (2.96×) | [23.85](results/S9-1-chains/20261230T202541.382887Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [24.06](results/S9-2-candidates/20261230T202541.382887Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (0.99×) |
+| Synthetic | 1 × 500 | [2.25](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-synthetic.json) | [2.37](results/S9-1-chains/20261230T023814.330309Z/benchmark-synthetic.json) (0.95×) | [2.34](results/S9-1-chains/20261230T202240.237888Z/benchmark-synthetic.json) | [2.40](results/S9-2-candidates/20261230T202240.237888Z/benchmark-synthetic.json) (0.98×) |
+| Synthetic | 4 × 500 | [8.52](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-synthetic.json) | [3.01](results/S9-1-chains/20261230T023842.826957Z/benchmark-synthetic.json) (2.83×) | [3.28](results/S9-1-chains/20261230T202446.842844Z/benchmark-synthetic.json) | [3.23](results/S9-2-candidates/20261230T202446.842844Z/benchmark-synthetic.json) (1.02×) |
+| Synthetic | 8 × 500 | [16.66](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-synthetic.json) | [3.97](results/S9-1-chains/20261230T023911.321390Z/benchmark-synthetic.json) (4.19×) | [4.04](results/S9-1-chains/20261230T202541.382887Z/benchmark-synthetic.json) | [3.92](results/S9-2-candidates/20261230T202541.382887Z/benchmark-synthetic.json) (1.03×) |
+| Large synthetic | 1 × 50 | [135.74](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-synthetic-large.json) | [135.85](results/S9-1-chains/20261230T023814.330309Z/benchmark-synthetic-large.json) (1.00×) | [109.57](results/S9-1-chains/20261230T202240.237888Z/benchmark-synthetic-large.json) | [106.58](results/S9-2-candidates/20261230T202240.237888Z/benchmark-synthetic-large.json) (**1.03×**) |
+| Large synthetic | 4 × 50 | [538.76](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-synthetic-large.json) | [139.47](results/S9-1-chains/20261230T023842.826957Z/benchmark-synthetic-large.json) (3.86×) | [115.85](results/S9-1-chains/20261230T202446.842844Z/benchmark-synthetic-large.json) | [121.78](results/S9-2-candidates/20261230T202446.842844Z/benchmark-synthetic-large.json) (**0.95×**) |
+| Large synthetic | 8 × 50 | [1,076.72](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-synthetic-large.json) | [145.53](results/S9-1-chains/20261230T023911.321390Z/benchmark-synthetic-large.json) (7.40×) | [125.60](results/S9-1-chains/20261230T202541.382887Z/benchmark-synthetic-large.json) | [120.00](results/S9-2-candidates/20261230T202541.382887Z/benchmark-synthetic-large.json) (1.05×) |
 
 ## ONS profiles · seconds per call · 1 chain × 10 sweeps
 
@@ -81,6 +88,8 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS default | Candidate lists | 0.7116 | — | 0.0007 | 0.2926 | 0.4182 | 0.0102 | 0.0001 |
 | ONS default | Posterior reuse | 0.6357 | — | 0.0006 | 0.2924 | 0.3426 | 0.0095 | 0.0001 |
 | ONS default | Adaptive widths | 0.5814 | — | 0.0007 | 0.2920 | 0.2886 | 0.0088 | 0.0001 |
+| ONS default | [Parallel chains](results/S9-1-chains/20261230T202240.237888Z/profile-ons-default.json) | 0.4731 | — | 0.0010 | 0.2380 | 0.2340 | 0.0069 | 0.0001 |
+| ONS default | [Parallel candidates](results/S9-2-candidates/20261230T202240.237888Z/profile-ons-default.json) | 0.2738 | — | 0.0008 | 0.0378 | 0.2351 | 0.0068 | 0.0001 |
 | ONS batch scoring | Python | 66.5197 | — | 0.0005 | 23.9840 | 42.5351 | 1.0179 | 0.0002 |
 | ONS batch scoring | Numba | 1.1854 | — | 0.0004 | 0.2543 | 0.9306 | 0.0229 | 0.0001 |
 | ONS batch scoring | C | 0.7892 | — | 0.0006 | 0.2510 | 0.5375 | 0.0131 | 0.0001 |
@@ -89,6 +98,8 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS batch scoring | Candidate lists | 0.6749 | — | 0.0007 | 0.2164 | 0.4577 | 0.0111 | 0.0001 |
 | ONS batch scoring | Posterior reuse | 0.5689 | — | 0.0006 | 0.2178 | 0.3504 | 0.0097 | 0.0001 |
 | ONS batch scoring | Adaptive widths | 0.5099 | — | 0.0007 | 0.2182 | 0.2909 | 0.0088 | 0.0001 |
+| ONS batch scoring | [Parallel chains](results/S9-1-chains/20261230T202240.237888Z/profile-ons-batch-scoring.json) | 0.4090 | — | 0.0008 | 0.1746 | 0.2335 | 0.0069 | 0.0001 |
+| ONS batch scoring | [Parallel candidates](results/S9-2-candidates/20261230T202240.237888Z/profile-ons-batch-scoring.json) | 0.2658 | — | 0.0011 | 0.0298 | 0.2347 | 0.0068 | 0.0001 |
 | ONS custom updates | Python | 29.7582 | — | 0.0005 | 28.8219 | 0.9357 | 0.8719 | 0.0001 |
 | ONS custom updates | Numba | 0.7313 | — | 0.0005 | 0.7082 | 0.0225 | 0.0207 | 0.0002 |
 | ONS custom updates | C | 0.4102 | — | 0.0006 | 0.3973 | 0.0121 | 0.0117 | 0.0001 |
@@ -97,6 +108,8 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS custom updates | Candidate lists | 0.3099 | — | 0.0007 | 0.2997 | 0.0095 | 0.0092 | 0.0001 |
 | ONS custom updates | Posterior reuse | 0.3055 | — | 0.0006 | 0.2963 | 0.0084 | 0.0082 | 0.0001 |
 | ONS custom updates | Adaptive widths | 0.3042 | — | 0.0006 | 0.2950 | 0.0085 | 0.0082 | 0.0001 |
+| ONS custom updates | [Parallel chains](results/S9-1-chains/20261230T202240.237888Z/profile-ons-custom-updates.json) | 0.2477 | — | 0.0006 | 0.2399 | 0.0071 | 0.0069 | 0.0001 |
+| ONS custom updates | [Parallel candidates](results/S9-2-candidates/20261230T202240.237888Z/profile-ons-custom-updates.json) | 0.0455 | — | 0.0008 | 0.0376 | 0.0070 | 0.0068 | 0.0000 |
 | ONS batch scoring + custom updates | Python | 25.0436 | — | 0.0005 | 24.0994 | 0.9436 | 0.8795 | 0.0001 |
 | ONS batch scoring + custom updates | Numba | 0.2788 | — | 0.0004 | 0.2579 | 0.0204 | 0.0197 | 0.0001 |
 | ONS batch scoring + custom updates | C | 0.2667 | — | 0.0006 | 0.2542 | 0.0117 | 0.0115 | 0.0001 |
@@ -109,12 +122,18 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS candidate restriction | Candidate lists | 0.4488 | 0.0134 | 0.0011 | 0.0060 | 0.4282 | 0.0095 | 0.0001 |
 | ONS candidate restriction | Posterior reuse | 0.3823 | 0.0131 | 0.0012 | 0.0058 | 0.3620 | 0.0087 | 0.0001 |
 | ONS candidate restriction | Adaptive widths | 0.3140 | 0.0132 | 0.0011 | 0.0051 | 0.2945 | 0.0077 | 0.0001 |
+| ONS candidate restriction | [Parallel chains](results/S9-1-chains/20261230T202240.237888Z/profile-ons-candidate-restriction.json) | 0.2555 | 0.0105 | 0.0009 | 0.0042 | 0.2397 | 0.0062 | 0.0002 |
+| ONS candidate restriction | [Parallel candidates](results/S9-2-candidates/20261230T202240.237888Z/profile-ons-candidate-restriction.json) | 0.2565 | 0.0101 | 0.0009 | 0.0043 | 0.2410 | 0.0064 | 0.0003 |
 | ONS batch scoring + custom updates + candidate restriction | Candidate lists | 0.0276 | 0.0125 | 0.0010 | 0.0039 | 0.0102 | 0.0100 | 0.0001 |
 | ONS batch scoring + custom updates + candidate restriction | Posterior reuse | 0.0272 | 0.0130 | 0.0009 | 0.0039 | 0.0094 | 0.0092 | 0.0000 |
 | ONS batch scoring + custom updates + candidate restriction | Adaptive widths | 0.0269 | 0.0124 | 0.0010 | 0.0040 | 0.0095 | 0.0093 | 0.0000 |
 | ONS cached batch scoring | [Adaptive widths](results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring.json) | 0.3196 | — | 0.0006 | 0.0288 | 0.2899 | 0.0084 | 0.0002 |
+| ONS cached batch scoring | [Parallel chains](results/S9-1-chains/20261230T202240.237888Z/profile-ons-cached-batch-scoring.json) | 0.2597 | — | 0.0007 | 0.0228 | 0.2360 | 0.0073 | 0.0002 |
+| ONS cached batch scoring | [Parallel candidates](results/S9-2-candidates/20261230T202240.237888Z/profile-ons-cached-batch-scoring.json) | 0.2459 | — | 0.0007 | 0.0070 | 0.2381 | 0.0068 | 0.0001 |
 | ONS cached batch scoring + custom updates | [Adaptive widths](results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring-custom-updates.json) | 0.0376 | — | 0.0006 | 0.0284 | 0.0085 | 0.0083 | 0.0001 |
 | ONS cached batch scoring + custom updates + candidate restriction | [Adaptive widths](results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | 0.0260 | 0.0145 | 0.0011 | 0.0012 | 0.0092 | 0.0090 | 0.0001 |
+| ONS cached batch scoring + custom updates + candidate restriction | [Parallel chains](results/S9-1-chains/20261230T202240.237888Z/profile-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | 0.0234 | 0.0142 | 0.0009 | 0.0009 | 0.0074 | 0.0072 | 0.0000 |
+| ONS cached batch scoring + custom updates + candidate restriction | [Parallel candidates](results/S9-2-candidates/20261230T202240.237888Z/profile-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | 0.0250 | 0.0159 | 0.0009 | 0.0009 | 0.0072 | 0.0071 | 0.0000 |
 
 ## Synthetic profiles · seconds per call · 2 chains × 500 sweeps
 

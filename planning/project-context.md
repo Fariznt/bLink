@@ -45,6 +45,7 @@ some key decisions
 8. performance profiling
 9. parallism optimizations
 10. performance profiling
+11. reorganization/cleanup, documentation
 
 *for performance profiling, it would be good to test workload with and without the optional score_row and update params stuff. without is more realistic for future uses of this package, whereas having update params is more direct comparison with the original prototype script in R.
 

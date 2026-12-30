@@ -298,7 +298,9 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         fills the float array ``out`` in place. For each candidate B index
         ``candidates[k]``, write the full group log likelihood to ``out[k]``
         with only ``b_rows[pos]`` replaced by that index. By default the
-        sampler calls ``loglik`` for each candidate.
+        sampler calls ``loglik`` for each candidate. Serial scoring supplies
+        all candidates in one call. Threaded scoring may supply contiguous
+        subsets concurrently. Each score must be independent of the subset.
     update_params : callable, optional
         ``update_params(theta, links, groups, data)`` updates parameters in
         place. Here ``links[a]`` is the current B partner and ``groups[a]``
@@ -321,8 +323,11 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         ``min(burn_in, 400, n_iter // 5)`` sweeps. Zero disables tuning.
         The returned arrays keep all ``n_iter`` draws.
     n_threads : int, keyword-only, default 1
-        Positive limit on concurrent chains. Extra chains wait for a worker.
-        Each chain uses one thread. The default runs chains sequentially.
+        Total thread budget. Run independent chains first, queue excess
+        chains, and divide the budget equally among active chains, leaving
+        any remainder unused. Each chain can use its OpenMP threads to
+        score candidates for one row, with at least 32 candidates per worker
+        when split. The default runs all work sequentially.
 
     Returns
     -------
@@ -338,13 +343,17 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         If dimensions, fixed links or starting parameters are invalid, a
         callback returns an invalid update mask, or a link update has no
         finite candidate score.
+    RuntimeError
+        If OpenMP supplies fewer threads than requested for a candidate
+        batch, or a compiled callback raises during sampling.
 
     Notes
     -----
     Callbacks must leave inputs unchanged except for the designated outputs
     of ``score_row`` and ``update_params``. Use Numba's ``@njit`` to compile them.
     Each chain runs in one call to the C sampler. Concurrent chains share
-    model data and callbacks, so callbacks must be safe to run concurrently.
+    model data and callbacks. Scorers must be deterministic and safe to
+    call concurrently. Keep random draws in ``update_params``.
     With a fixed seed, chain order and random streams are independent of
     the thread count.
 
@@ -413,6 +422,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
     parameters = np.empty((n_chains, n_iter, len(theta0)))
     streams = np.random.SeedSequence(seed).spawn(n_chains)
     timers = _bindings.timers.get()
+    workers = min(int(n_threads), int(n_chains))
+    team = int(n_threads) // workers
 
     def run_chain(chain):
         # Index streams and outputs by chain, even when workers are reused.
@@ -434,9 +445,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         free[links] = False
 
         stats = timers[chain] if timers is not None else None
-        return sampler.run(links, free, theta, rng, samples[chain], parameters[chain], tune, stats)
+        return sampler.run(links, free, theta, rng, samples[chain], parameters[chain], tune, stats, team)
 
-    workers = min(int(n_threads), int(n_chains))
     if workers == 1:
         tuning = max(map(run_chain, range(n_chains)))
     else:

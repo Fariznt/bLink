@@ -11,7 +11,20 @@ from setuptools.command.build_ext import build_ext
 class SharedLibrary(build_ext):
     def get_export_symbols(self, ext):
         # ctypes loads this directly, so there is no Python module initializer.
-        return ["run_chain", "beta_cache"]
+        return ["run_chain", "beta_cache", "openmp_version"]
+
+    def build_extensions(self):
+        for ext in self.extensions:
+            if self.compiler.compiler_type == "msvc":
+                ext.extra_compile_args.append("/openmp")
+            elif sys.platform == "darwin":
+                # Apple Clang needs the frontend flag and a separate LLVM runtime.
+                ext.extra_compile_args.extend(["-Xpreprocessor", "-fopenmp"])
+                ext.extra_link_args.append("-lomp")
+            else:
+                ext.extra_compile_args.append("-fopenmp")
+                ext.extra_link_args.append("-fopenmp")
+        super().build_extensions()
 
 
 setup(

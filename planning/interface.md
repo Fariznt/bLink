@@ -22,7 +22,8 @@ def loglik(a_rows, b_rows, theta, data) -> float:
 
 @njit
 def score_row(a_rows, b_rows, pos, candidates, theta, data, out) -> None:
-    # Score one A row against many candidate B rows in one call.
+    # Score one batch of candidates for one A row. Concurrent calls can receive
+    # different chunks. Each score must be identical to scoring the full list.
     # a_rows, b_rows: this record's rows and their current partners
     # pos:        index in a_rows of the row being updated
     # candidates: int array of B rows to score
@@ -66,7 +67,7 @@ result = link(
     within_group_swaps=False,
     candidates=None,   # optional list of allowed B indices for each A row (for optimization/quicker run)
     burn_in=n_iter // 2,  # skip the first half in this example. The default is n_iter // 5.
-    n_threads=1,       # keyword-only. Run at most this many chains concurrently.
+    n_threads=1,       # keyword-only. Total budget for concurrent chains and scoring within each chain.
 )
 
 result.links   # int array (n_chains, n_iter, n_a): B row linked to each A row after each iteration
@@ -102,7 +103,7 @@ result = link(loglik, log_prior, data, len(names_a), len(names_b), theta0,
 
 ## What happens in one round
 
-1. **Link step.** With spare B rows the sampler scores the current partner and all free eligible partners for each unknown row. It calls `score_row` once per row or `loglik` once per candidate. Draw probabilities are proportional to `exp(score)`. With equal sizes it proposes pair exchanges. Optional within-group swaps follow the ordinary moves.
+1. **Link step.** With spare B rows the sampler scores the current partner and all free eligible partners for each unknown row. It calls `loglik` once per candidate or `score_row` once per batch. Serial scoring uses one batch per row. Threads may score contiguous subsets concurrently before a single draw in the original order. Draw probabilities are proportional to `exp(score)`. With equal sizes it proposes pair exchanges. Optional within-group swaps follow the ordinary moves.
 2. **Restricted moves.** If every allowed partner for a row is taken, several rows may need to exchange partners together. With candidate lists, the engine tries one such exchange per round. Every row must still receive a partner from its own list.
 3. **Parameter step.** If supplied, `update_params` runs first. The engine updates each remaining parameter in turn, holding the links and other parameters fixed. It uses `log_prior` and `loglik` for all groups, including known links.
 

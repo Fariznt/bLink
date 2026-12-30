@@ -4,18 +4,29 @@ The [Python interface](linkage/engine.py) prepares each chain and returns NumPy 
 
 ## Getting started
 
-From the repository root, install the package with Python 3.10 or newer. Building from source requires a C compiler. Reinstall after changing the C source.
+From the repository root, install the package with Python 3.10 or newer. Building from source requires an OpenMP-capable C compiler and the matching OpenMP runtime. Reinstall after changing the C source.
 
 ```sh
 python -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
 
+For a macOS source build with Apple Clang, install LLVM OpenMP and point the build at its headers and libraries. Run these commands in the project environment.
+
+```sh
+brew install libomp
+CPPFLAGS="-I$(brew --prefix libomp)/include" LDFLAGS="-L$(brew --prefix libomp)/lib -Wl,-rpath,$(brew --prefix libomp)/lib" .venv/bin/python -m pip install -e .
+```
+
 ## C sampler and callbacks
 
-Decorate every model callback with Numba's `@njit`. The [Python bindings](linkage/_bindings.py) call the C sampler once per chain and release the GIL for that call. Each chain has its own working arrays and NumPy random generator. By default chains run sequentially. Pass `n_chains=8, n_threads=4` to run up to four at once. Each worker takes another chain when it finishes. A single chain uses one thread.
+Decorate every model callback with Numba's `@njit`. The [Python bindings](linkage/_bindings.py) call the C sampler once per chain and release the GIL for that call. Each chain has its own working arrays and NumPy random generator.
 
-The keyword-only `n_threads` defaults to 1. Parallel chains share model inputs, so treat them as read-only and avoid shared mutable state in callbacks. With a fixed seed, changing the thread count preserves chain order and draws, including NumPy random draws inside compiled parameter updates.
+The keyword-only `n_threads=1` sets the total thread budget. The sampler prioritizes independent chains and divides the budget equally among them. For example, `n_chains=3, n_threads=8` gives each chain two threads and leaves two unused. If chains outnumber threads, the remaining chains wait for a worker.
+
+With OpenMP, threads in one chain can score different candidates for the same A row. One thread draws the partner and commits the match before the next row starts. Each parallel worker gets at least 32 eligible candidates, so lists shorter than 64 stay serial. If OpenMP supplies fewer threads than the sampler requests for a row, sampling stops with a `RuntimeError`.
+
+Scorers must be deterministic and safe to call concurrently. A threaded `score_row` may receive a contiguous subset of the candidates. Write each candidate's full score to the corresponding output slot regardless of the other candidates in the batch. Serial scoring still supplies the whole list. With a fixed seed, changing thread counts preserves draw order, including NumPy random draws in compiled parameter updates.
 
 The [Numba adapters](linkage/_callbacks.py) compile on first use and reuse code for arrays with the same dtypes and ranks. The bindings copy strided or unaligned data to aligned C-order arrays as needed. If a callback raises an exception during sampling, the sampler stops and identifies the function. To debug it, call the function directly with a small input, for example `loglik.py_func(a_rows, b_rows, theta, data)`.
 
@@ -43,7 +54,7 @@ The [synthetic example](examples/synthetic_simple.py) estimates a shared offset 
 
 The ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. The single-chain examples default to 4,000 iterations.
 
-The [default parallel example](examples/gov_orgs_ons_parallel.py) scores one candidate at a time. The [cached parallel example](examples/gov_orgs_ons_cached_all_parallel.py) uses cached batch scoring, custom updates and restricted candidates. Both default to four chains of 400 iterations with an eight-thread budget. Use `--chains 8` for eight chains and `--iterations` to change the sweeps per chain.
+The [default parallel example](examples/gov_orgs_ons_parallel.py) uses scalar scoring and splits long lists across threads. The [cached parallel example](examples/gov_orgs_ons_cached_all_parallel.py) uses cached batch scoring, custom updates and restricted candidates. Both default to four chains of 400 iterations with an eight-thread budget. Use `--chains 8` for eight chains and `--iterations` to change the sweeps per chain.
 
 The cached examples pass `model.score_row_cached` as the existing `score_row` argument. For each state, a candidate either has employees there or it doesn't. The scorer calculates the two possible contributions once per batch, accounting for any employees at sibling establishments. Each candidate then needs one lookup per state. The table is local to that call. See the [benchmark results](profiling/summary.md).
 
@@ -97,10 +108,10 @@ Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an
 
 ## How the sampler works
 
-- [Link step](linkage/_sampler.c#L124) — With spare B rows, release one unknown link at a time. Draw from all eligible free B rows, including the old partner. An optional `score_row` callback can fill every candidate score in one call.
+- [Link step](linkage/_sampler.c#L190) — With spare B rows, release one unknown link at a time. Draw from all eligible free B rows, including the old partner. An optional `score_row` callback scores a batch in one call.
 - **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
 - **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
-- [Parameter step](linkage/_sampler.c#L337) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
+- [Parameter step](linkage/_sampler.c#L393) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
 - [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
 - [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks.
 

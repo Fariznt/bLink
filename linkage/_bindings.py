@@ -17,6 +17,7 @@ class Timers(ct.Structure):
     _fields_ = [
         ("link_sampling_s", ct.c_double), ("parameter_sampling_s", ct.c_double),
         ("prefix_s", ct.c_double), ("prefix_length", ct.c_int64),
+        ("parallel_rows", ct.c_int64), ("peak_workers", ct.c_int64),
     ]
 
 
@@ -38,7 +39,9 @@ class _Chain(ct.Structure):
         "available", "updated", "rng", "data", "loglik", "prior", "batch", "update",
         "edges", "edge_offsets", "owner", "path", "seen",
     )] + [("slices", ct.POINTER(_SliceState)), ("tune", ct.c_int64),
-          ("tuned", ct.c_int64), ("timers", ct.POINTER(Timers))]
+          ("tuned", ct.c_int64), ("timers", ct.POINTER(Timers)),
+          ("scratch", ct.c_void_p), ("min_candidates_per_worker", ct.c_int64),
+          ("workers", ct.c_int)]
 
 
 _spec = find_spec("linkage._sampler")
@@ -46,6 +49,16 @@ if _spec is None:
     raise ImportError("Missing C sampler. Build the package with python -m pip install -e .")
 # CDLL releases the GIL until run_chain returns, including during model calls.
 _lib = ct.CDLL(_spec.origin)
+try:
+    OPENMP = _lib.openmp_version()
+    if not OPENMP:
+        raise ImportError("Rebuild the linkage sampler with OpenMP enabled.")
+except AttributeError as exc:
+    raise ImportError("Outdated C sampler. Rebuild with python -m pip install -e .") from exc
+
+# Minimum chunk size when splitting a row. See profiling/candidate_cutoff.py.
+MIN_CANDIDATES_PER_WORKER = 32
+
 beta_cache = _lib.beta_cache
 beta_cache.argtypes = []
 beta_cache.restype = ct.POINTER(ct.c_double)
@@ -100,7 +113,7 @@ class Sampler:
         self.batch = _callbacks.batch(score_row, layout) if score_row is not None else None
         self.update = _callbacks.update(update_params, layout) if update_params is not None else None
 
-    def run(self, links, free, theta, rng, samples, parameters, tune, stats=None):
+    def run(self, links, free, theta, rng, samples, parameters, tune, stats=None, workers=1):
         """Run one chain in C and store its link and parameter draws in place.
 
         Parameters
@@ -121,6 +134,8 @@ class Sampler:
             Maximum number of initial sweeps for adjusting slice widths.
         stats : Timers or None
             Private phase counters for this chain when profiling.
+        workers : int
+            Thread budget for this chain, including its calling thread.
 
         Returns
         -------
@@ -134,7 +149,11 @@ class Sampler:
         candidates = np.empty(capacity, dtype=np.int64)
         scores = np.empty(len(candidates))
         updated = np.empty(len(theta), dtype=np.uint8)
+        # Bound scratch space by the largest possible team. C checks the actual
+        # eligible count for each row, which can be smaller than capacity.
+        workers = max(1, min(workers, capacity // MIN_CANDIDATES_PER_WORKER))
         chain = _Chain(
+            workers=workers, min_candidates_per_worker=MIN_CANDIDATES_PER_WORKER,
             na=len(links), nb=len(free), niter=len(samples), p=len(theta),
             ngroups=len(self.offsets) - 1, nunknown=len(self.unknown),
             nswaps=len(self.swap_offsets) - 1,
@@ -153,6 +172,9 @@ class Sampler:
             slices=(_SliceState * len(theta))(), tune=tune,
             timers=ct.pointer(stats) if stats is not None else None,
         )
+        if workers > 1 and self.batch is None and len(self.unknown):
+            scratch = np.empty((workers, np.diff(self.offsets).max()), dtype=np.int64)
+            chain.scratch = scratch.ctypes.data
         if self.edges is not None:
             owner = np.full(len(free), -1, dtype=np.int64)
             owner[links] = np.arange(len(links))
@@ -170,7 +192,7 @@ class Sampler:
             stats.finished = perf_counter()
         if error:
             message = error.decode()
-            if "raised an exception" in message:
+            if message.startswith("OpenMP") or "raised an exception" in message:
                 raise RuntimeError(message)
             raise ValueError(message)
         return chain.tuned
