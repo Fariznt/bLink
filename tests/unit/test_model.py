@@ -1,5 +1,6 @@
 """Check the model callbacks for a company with two establishments."""
 
+from itertools import product
 from math import log, pi
 import unittest
 
@@ -65,11 +66,12 @@ class ModelTest(unittest.TestCase):
     def test_optional_callbacks(self):
         """Compare all three scoring paths with and without custom parameter updates."""
         for update in (None, update_params):
-            args = dict(groups=[42, 42], known_links=[-1, 1], seed=9, update_params=update)
+            args = dict(groups=[42, 42], known_links=[-1, 1], seed=9, n_chains=3,
+                        update_params=update)
             scalar = link(loglik, log_prior, self.data, 2, 3, self.theta, 10, **args)
-            for scorer in (score_row, score_row_cached):
+            for scorer, threads in product((score_row, score_row_cached), (1, 2)):
                 batched = link(loglik, log_prior, self.data, 2, 3, self.theta, 10,
-                               score_row=scorer, **args)
+                               score_row=scorer, n_threads=threads, **args)
                 np.testing.assert_array_equal(scalar.links, batched.links)
                 np.testing.assert_array_equal(scalar.theta, batched.theta)
                 self.assertEqual(scalar.tuning, batched.tuning)

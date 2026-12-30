@@ -1,4 +1,4 @@
-"""Generate the two linkage datasets, including the held-out answers."""
+"""Generate the linkage datasets, including the held-out answers."""
 
 import csv
 from pathlib import Path
@@ -64,11 +64,11 @@ def write_ons(source, destination):
             writer.writerow(["B", b, name, "", "", "", *emp_b[b].astype(int)])
 
 
-def write_synthetic(destination):
-    """Generate noisy A measurements from 12 distinct B records with a shared offset."""
+def write_synthetic(destination, n_a=12, n_b=32):
+    """Generate noisy A measurements from distinct B records with a shared offset."""
     rng = np.random.default_rng(81)
-    b = rng.permutation(32) * 6.0
-    truth = rng.choice(len(b), size=12, replace=False)
+    b = rng.permutation(n_b) * 6.0
+    truth = rng.choice(len(b), size=n_a, replace=False)
     a = b[truth] + rng.normal(0.4, 1, size=len(truth))
 
     with destination.open("w", encoding="utf-8", newline="") as output:
@@ -84,3 +84,4 @@ if __name__ == "__main__":
     DATA.mkdir(exist_ok=True)
     write_ons(SOURCE, DATA / "gov_orgs_ons.csv")
     write_synthetic(DATA / "synthetic_simple.csv")
+    write_synthetic(DATA / "synthetic_large.csv", n_a=256, n_b=1024)

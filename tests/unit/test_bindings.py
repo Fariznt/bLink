@@ -1,12 +1,14 @@
 """Test the C sampler bindings and Numba callbacks."""
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 from numba import njit
 import numpy as np
 
-from linkage import link
+from linkage import _bindings, link
 from profiling.profile_engine import profile_chain_runs
 from tests.unit.test_engine import flat_prior, group_score
 
@@ -117,6 +119,58 @@ class BindingsTest(unittest.TestCase):
             for actual, reference in zip(pool.map(sample, range(4)), expected):
                 np.testing.assert_array_equal(actual.links, reference.links)
                 np.testing.assert_array_equal(actual.theta, reference.theta)
+
+    def test_parallel_chains(self):
+        """Scheduling must preserve chain order, random updates and tuning."""
+        for args in (problem(), problem(4), dict(problem(), score_row=batch, update_params=update),
+                     dict(problem(4), candidates=[[1, 2], [0], [2, 3], [1, 3]])):
+            args["n_chains"] = 5
+            expected = link(**args)
+            for threads in (2, 5, np.int64(8)):
+                with self.subTest(threads=threads, n_b=args["n_b"], batch="score_row" in args):
+                    actual = link(**args, n_threads=threads)
+                    self.assertEqual(expected.links.tobytes(), actual.links.tobytes())
+                    self.assertEqual(expected.theta.tobytes(), actual.theta.tobytes())
+                    self.assertEqual(expected.tuning, actual.tuning)
+
+    def test_worker_limit(self):
+        """Two running chains must be able to enter the sampler together."""
+        barrier = Barrier(2, timeout=10)
+        original = _bindings.Sampler.run
+
+        def run(sampler, *args):
+            barrier.wait()
+            return original(sampler, *args)
+
+        with patch.object(_bindings.Sampler, "run", run):
+            link(**dict(problem(), n_chains=4, n_threads=2))
+        with patch("linkage.engine.ThreadPoolExecutor", side_effect=AssertionError):
+            link(**problem())
+            link(**dict(problem(), n_chains=1, n_threads=8))
+
+    def test_thread_arguments_and_failures(self):
+        for value in (True, 0, -1, 1.5, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "n_threads"):
+                link(**problem(), n_threads=value)
+        with self.assertRaisesRegex(RuntimeError, "loglik raised an exception"):
+            link(raising, flat_prior, (), 1, 2, [], 1, n_chains=3, n_threads=2)
+        with self.assertRaisesRegex(ValueError, "boolean mask"):
+            link(**problem(), update_params=invalid_mask, n_threads=2)
+
+    def test_parallel_timers(self):
+        args = dict(problem(), n_chains=5, score_row=batch, update_params=update)
+        expected = link(**args)
+        actual, trial = profile_chain_runs(dict(args, n_threads=2), ons=True)
+        np.testing.assert_array_equal(expected.theta, actual.theta)
+        np.testing.assert_array_equal(expected.links, actual.links)
+        self.assertNotIn("other_s", trial)
+        self.assertEqual(len(trial["chains"]), 5)
+        for times in trial["chains"]:
+            self.assertGreater(times["link_sampling_s"], 0)
+            self.assertGreater(times["name_model_s"], 0)
+            self.assertLessEqual(times["name_model_s"], times["parameter_sampling_s"])
+            self.assertLess(times["start_s"], times["end_s"])
+            self.assertLessEqual(times["end_s"], trial["total_s"])
 
     def test_callback_errors(self):
         with self.assertRaisesRegex(ValueError, "scores"):

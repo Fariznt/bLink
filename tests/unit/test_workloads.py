@@ -1,5 +1,9 @@
-"""Check that the ONS examples and their timing workloads select the same options."""
+"""Check benchmark budgets, synthetic inputs and ONS callback choices."""
 
+from contextlib import redirect_stderr
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -9,10 +13,56 @@ from examples import gov_orgs_ons_all, gov_orgs_ons_restriction, gov_orgs_ons_sr
 from examples import gov_orgs_ons_cached, gov_orgs_ons_cached_updates, gov_orgs_ons_cached_all
 from examples import gov_orgs_ons_model as model
 from linkage.preprocessing import trigram_candidates
-from profiling.workloads import R_WORKLOAD, WORKLOADS
+from profiling.benchmark import arguments
+from profiling.run_link import inputs
+from profiling.workloads import CACHED_ALL, LARGE, R_WORKLOAD, SYNTHETIC, WORKLOADS, prepare
 
 
 class WorkloadTest(unittest.TestCase):
+    def test_chain_budgets(self):
+        with patch("sys.argv", ["benchmark", "local"]):
+            args = arguments()
+            self.assertEqual((args.chains, args.threads), (None, 1))
+        with patch("sys.argv", ["benchmark", "local", "--chains", "8", "--threads", "4"]):
+            args = arguments()
+            self.assertEqual((args.chains, args.threads), (8, 4))
+        for name, option, value in (("local", "--threads", "0"), ("local", "--chains", "-1"),
+                                    ("r", "--threads", "2"), ("r", "--chains", "2")):
+            with patch("sys.argv", ["benchmark", name, option, value]), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit):
+                    arguments()
+
+    def test_ons_chain_workloads(self):
+        """Named runs must reproduce the original case plus a chain-count override."""
+        with patch("sys.argv", ["benchmark", "local"]):
+            standard = arguments().workload
+        with TemporaryDirectory() as temp:
+            for prefix, base in (("ons-default", "ons-default"), ("ons-cached-all", CACHED_ALL)):
+                original = prepare(base, Path(temp), "package")
+                for chains in (4, 8):
+                    name = f"{prefix}-{chains}-chains"
+                    self.assertNotIn(name, standard)
+                    with patch("sys.argv", ["benchmark", "local", "--workload", name]):
+                        self.assertEqual(arguments().workload, [name])
+                    actual = prepare(name, Path(temp), "package")
+                    self.assertEqual(actual, dict(original, chains=chains))
+        with patch("sys.argv", ["benchmark", "local", "--workload", "ons-default-4-chains",
+                                "--chains", "8"]), redirect_stderr(StringIO()):
+            with self.assertRaises(SystemExit):
+                arguments()
+
+    def test_synthetic_inputs(self):
+        """Both sizes share the model and use distinct archives in the same batch."""
+        with TemporaryDirectory() as temp:
+            for case, expected in ((SYNTHETIC, (12, 32, 500, 100, 2)), (LARGE, (256, 1024, 50, 10, 4))):
+                config = prepare(case, Path(temp), "package")
+                config["threads"] = 8
+                kwargs, truth = inputs(config, Path(temp) / config["arrays"])
+                self.assertEqual(tuple(kwargs[k] for k in ("n_a", "n_b", "n_iter", "burn_in", "n_chains")),
+                                 expected)
+                self.assertEqual(kwargs["n_threads"], 8)
+                self.assertEqual(len(np.unique(truth)), kwargs["n_a"])
+
     def test_ons_variants(self):
         """Match each example's scorer, update callback and restriction to its benchmark."""
         cases = [

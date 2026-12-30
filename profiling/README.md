@@ -12,7 +12,7 @@ Run commands from the repository root using the [project environment](../README.
 The package always uses the C sampler with Numba callbacks. Run the [R prototype](#measure-checkalgomultr) separately with the label `r`. For custom result labels, `--backend` accepts `package` (the default) or `r`.
 
 ```sh
-# Time all ten workloads.
+# Time the eleven standard workloads.
 .venv/bin/python -m profiling.benchmark local
 
 # Collect C phase times.
@@ -23,7 +23,7 @@ Each workload runs in a fresh child process. The parent prepares inputs outside 
 
 ## Workload definitions
 
-[workloads.py](workloads.py) fixes the settings. The nine ONS cases vary the optional callbacks and use of candidate lists. ONS default measures the cost for a caller who supplies only the likelihood and prior.
+[workloads.py](workloads.py) fixes the settings. The nine single-chain ONS cases vary the optional callbacks and use of candidate lists. ONS default measures the cost for a caller who supplies only the likelihood and prior.
 
 | Workload | Command-line name | `score_row` | `update_params` | Restriction | Chains × completed sweeps | Seed |
 |---|---|---|---|---|---|---|
@@ -37,6 +37,7 @@ Each workload runs in a fresh child process. The parent prepares inputs outside 
 | ONS cached batch scoring + custom updates | `ons-cached-batch-scoring-custom-updates` | Cached | Yes | No | 1 × 10 | 1 |
 | ONS cached batch scoring + custom updates + candidate restriction | `ons-cached-batch-scoring-custom-updates-candidate-restriction` | Cached | Yes | Yes | 1 × 10 | 1 |
 | Synthetic | `synthetic` | No | No | No | 2 × 500 | 7 |
+| Large synthetic | `synthetic-large` | No | No | No | 4 × 50 | 7 |
 
 The original two-callback case maps to `gov_orgs_ons_sr_up` and remains the R comparison. The three cached workloads substitute `score_row_cached` for `score_row` in the [ONS model](../examples/gov_orgs_ons_model.py). Compare each one to the ordinary batch workload with the same updates and restriction. The JSON configuration records `cached_score_row` for these runs. Older files without this field use the original scorer when batch scoring is enabled.
 
@@ -53,9 +54,37 @@ All three restricted workloads use the same timing boundary. Their timers start 
 
 Every ONS workload uses [the same three name parameters](workloads.py) from the [R initialization](../research-prototype-files/checkAlgoMult.r#L289) on 200 known links with seed 1. The package takes the logit intercept, precision and exact-match probability. The other 102 parameters already match. `--seed` changes the chain's random stream while keeping these values fixed. Initial link assignments can differ across implementations.
 
-The benchmark calls `link()` with its default moves. It omits `within_group_swaps` on every workload so the ONS runs use the same ordinary link sweep as the R prototype. Restricted runs also attempt a cycle to explore assignments with occupied partners. Both datasets have more B rows than A rows, so the equal-size swap rule never triggers. The standalone ONS examples enable optional swaps and can produce different matches.
+The benchmark calls `link()` with its default moves. It omits `within_group_swaps` on every workload so the ONS runs use the same ordinary link sweep as the R prototype. Restricted runs also attempt a cycle to explore assignments with occupied partners. All three datasets have more B rows than A rows, so the equal-size swap rule never triggers. The standalone ONS examples enable optional swaps and can produce different matches.
 
 Use the same `--iterations`, `--seed` and `--repeats` across implementations for a given workload. A command-line override applies to every selected workload.
+
+## Compare chain parallelism
+
+The [default](../examples/gov_orgs_ons_parallel.py) and [cached](../examples/gov_orgs_ons_cached_all_parallel.py) parallel ONS examples each have a four-chain and an eight-chain workload. Select them explicitly to keep the standard suite unchanged. Each uses ten sweeps per chain and seed 1.
+
+| Model | 4 chains | 8 chains |
+|---|---|---|
+| ONS default | `ons-default-4-chains` | `ons-default-8-chains` |
+| ONS cached scoring + custom updates + restriction | `ons-cached-all-4-chains` | `ons-cached-all-8-chains` |
+
+```sh
+.venv/bin/python -m profiling.benchmark local --threads 8 \
+    --workload ons-default-4-chains --workload ons-default-8-chains \
+    --workload ons-cached-all-4-chains --workload ons-cached-all-8-chains
+```
+
+The JSON keeps the original model name in `config.case` and the chain count in `config.chains` so these runs match earlier measurements made with `--chains`.
+
+For standard workloads, use `--chains` to set the number of independent chains and `--threads` to limit concurrent sampling. The driver defaults to one thread even for the [large synthetic example](../examples/synthetic_large.py), which uses four when run directly. Compare wall times at the same chain count. The R reference supports one chain and one thread.
+
+Repeat this command with `--threads 1` for serial execution and add `--profile` for diagnostic runs. The Level 1 measurements use 1, 4 and 8 chains with the same sampling budget per chain.
+
+```sh
+.venv/bin/python -m profiling.benchmark local --chains 8 --threads 8 \
+    --workload ons-default \
+    --workload ons-cached-batch-scoring-custom-updates-candidate-restriction \
+    --workload synthetic --workload synthetic-large
+```
 
 ## Measure checkAlgoMult.r
 
@@ -71,7 +100,7 @@ The [R adapter](check_algo_mult.R) reads the [ONS CSV](../examples/data/gov_orgs
 | Boundary | Package | R prototype |
 |---|---|---|
 | Outside the timer | Read CSV, prepare numeric arrays, import callbacks | Read CSV and similarity matrix, [prepare flags and group data](../research-prototype-files/checkAlgoMult.r#L183), load libraries and parse source |
-| Start | Enter [`link()`](../linkage/engine.py#L207) | Seed the RNG and start [initialization](../research-prototype-files/checkAlgoMult.r#L245), including sample allocation |
+| Start | Enter [`link()`](../linkage/engine.py#L255) | Seed the RNG and start [initialization](../research-prototype-files/checkAlgoMult.r#L245), including sample allocation |
 | Stop | Return all sampled assignments and parameters | Finish the [last outer sweep](../research-prototype-files/checkAlgoMult.r#L508) with the samples in memory |
 | After timing | Check links and calculate recovery | Same checks on completed sweeps, skipping the initial column |
 
@@ -84,17 +113,18 @@ R still fits the known links once per call to preserve its random draw sequence.
 Each invocation creates `profiling/results/<name>/<UTC timestamp>/`. Each completed workload writes one JSON file, such as `benchmark-ons-default.json` or `profile-ons-batch-scoring-custom-updates.json`. The [summary](summary.md) holds findings and links to selected records. Compare records as needed with a shell command or a short analysis using the JSON files.
 
 - `metadata` records the source revision and worktree status, source file hashes, invocation, CPU and affinity, platform, library versions, thread limits and compiler environment variables. The R worker adds R and Stan versions. The driver requests one thread from common math libraries and Numba.
-- `config` records the dataset and prepared array hashes, workload, seed, chain length, burn-in, callback settings and mode.
+- `config` records the dataset and prepared array hashes, workload, seed, chain count, sampler thread budget, chain length, burn-in, callback settings and mode.
+- For the CPU comparisons, `chain_workers` is the concurrency limit after capping threads at the chain count. `peak_rss_bytes` includes compilation and grading in the worker process on Linux and macOS. Each warm run hashes the complete link and parameter arrays after timing for exact comparisons across thread counts.
 - `first_call_s` measures the first sampler call in a fresh worker, including any JIT compilation. Benchmark mode uses the full sampling budget. Profile mode warms up with one sweep per chain. Imports and process startup are excluded.
 - R reports the excluded fit in `first_call_known_link_fit_s`, each run's `known_link_fit_s`, and `median_known_link_fit_s` across warm calls. Add a run's fit time to its `total_s` to recover the full elapsed time.
 - `runs` contains each warm measurement in seconds and the recovery statistics. The benchmark defaults to five fresh calls with the same seed. This measures timing noise for a fixed workload. Repeat with other seeds separately to assess sampling variability.
-- `ms_per_chain_iteration` gives the warm time per sweep, including burn-in. With multiple runs it uses the median total time. Only repeated runs report `median_s` and `mad_s`, the median and median absolute deviation of the warm totals.
+- `ms_per_chain_iteration` divides wall time by all sweeps across all chains, including burn-in. With concurrent chains this measures inverse throughput. With multiple runs it uses the median total time. Only repeated runs report `median_s` and `mad_s`, the median and median absolute deviation of the warm totals.
 
 For a speedup, divide the baseline median by the new median for the same case, budget, data and machine. Compare each revision with its immediate predecessor on the same workload. Record one change at a time and keep other jobs off the machine. For parallel scaling, keep the total draws fixed and distinguish multiple simultaneous chains from a faster single chain.
 
 ## Diagnose a warm call
 
-The [profiling worker](profile_engine.py) records [C phase timings](../linkage/_sampler.c#L366) during one warm call. The first five rows below sum to `total_s` within timer precision, treating absent blocking time as zero. The adaptive sampler also reports `tuning_sweeps`, already included in the sampling budget.
+The [profiling worker](profile_engine.py) records [C phase timings](../linkage/_sampler.c#L366) during one warm call. For serial runs the first five rows below sum to `total_s` within timer precision, treating absent blocking time as zero. The adaptive sampler also reports `tuning_sweeps`, already included in the sampling budget.
 
 | Field | Package | R |
 |---|---|---|
@@ -105,7 +135,9 @@ The [profiling worker](profile_engine.py) records [C phase timings](../linkage/_
 | `other_s` | Remaining bookkeeping, sample storage and later chain setup | Remaining loop and timing overhead |
 | `name_model_s` | Update the name similarity intercept and precision, including the likelihood evaluations for these two parameters | [Stan refit and extraction](../research-prototype-files/checkAlgoMult.r#L452) |
 
-`name_model_s` is already included in `parameter_sampling_s`. It excludes initialization and is absent on the synthetic case. The Python worker and C sampler use monotonic clocks. R uses elapsed process wall time with coarser resolution.
+In parallel profiles, `chains` lists each chain’s C sampler start and end times relative to entry into `link()`, plus its own phase times. These intervals can overlap. Use `total_s` for wall time, including any blocking before `link()`. The profile omits aggregate phase totals and `other_s` when chains can overlap.
+
+`name_model_s` is already included in `parameter_sampling_s`. It excludes initialization and is absent on both synthetic cases. The Python worker and C sampler use monotonic clocks. R uses elapsed process wall time with coarser resolution.
 
 The R adapter also reports candidate scores and Stan fits from its fixed loop sizes. The C sampler collects only timings during profiling. Its timers are off in benchmark mode.
 

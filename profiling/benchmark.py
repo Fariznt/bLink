@@ -14,7 +14,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from .workloads import R_WORKLOAD, WORKLOADS, prepare
+from .workloads import CHAIN_CASES, DEFAULT_WORKLOADS, R_WORKLOAD, WORKLOADS, prepare
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,9 +29,11 @@ def arguments():
     parser.add_argument("--backend", choices=("package", "r"),
                         help="default is package, except for label r")
     parser.add_argument("--workload", action="append", choices=WORKLOADS,
-                        help="repeat to select several workloads (default all supported workloads)")
+                        help="repeat to select several workloads (default standard suite)")
     parser.add_argument("--profile", action="store_true", help="collect sampler phase times")
     parser.add_argument("--iterations", type=int, help="completed sweeps per chain")
+    parser.add_argument("--chains", type=int, help="override the workload's chain count")
+    parser.add_argument("--threads", type=int, default=1, help="sampler thread budget (default 1)")
     parser.add_argument("--seed", type=int, help="override the workload seed")
     parser.add_argument("--repeats", type=int, help="warm timings per workload (default 5)")
     args = parser.parse_args()
@@ -42,9 +44,16 @@ def arguments():
     if args.backend is None:
         args.backend = "r" if args.name.lower() == "r" else "package"
     if args.workload is None:
-        args.workload = [R_WORKLOAD] if args.backend == "r" else list(WORKLOADS)
+        args.workload = [R_WORKLOAD] if args.backend == "r" else list(DEFAULT_WORKLOADS)
+    for case in args.workload:
+        if case in CHAIN_CASES and args.chains not in (None, WORKLOADS[case].chains):
+            parser.error(f"--chains conflicts with {case}")
     if args.backend == "r" and args.workload != [R_WORKLOAD]:
         parser.error(f"checkAlgoMult.r supports only {R_WORKLOAD}")
+    if args.threads < 1 or (args.chains is not None and args.chains < 1):
+        parser.error("chains and threads must be positive")
+    if args.backend == "r" and (args.chains not in (None, 1) or args.threads != 1):
+        parser.error("the R reference supports only one chain and one thread")
     if len(set(args.workload)) != len(args.workload):
         parser.error("each workload may be selected once")
     if args.profile and args.repeats is not None:
@@ -137,7 +146,9 @@ def main():
         for case in args.workload:
             print(f"{args.name} / {case} / {mode}", flush=True)
             config = prepare(case, Path(temp), args.backend, args.iterations, args.seed)
-            config.update(backend=args.backend, mode=mode, repeats=args.repeats)
+            if args.chains is not None:
+                config["chains"] = args.chains
+            config.update(threads=args.threads, backend=args.backend, mode=mode, repeats=args.repeats)
             result = measure(config, Path(temp))
             record = {"name": args.name, "metadata": info, "config": config, **result}
             path = output / f"{mode}-{case}.json"

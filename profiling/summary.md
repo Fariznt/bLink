@@ -15,7 +15,10 @@ ONS matches 240 A rows to 1,200 B rows using names and simulated employment. Of 
 | ONS cached batch scoring | [`gov_orgs_ons_cached.py`](../examples/gov_orgs_ons_cached.py) | Reuse state scores across candidates and slice all parameters. |
 | ONS cached batch scoring + custom updates | [`gov_orgs_ons_cached_updates.py`](../examples/gov_orgs_ons_cached_updates.py) | Reuse state scores and draw 103 parameters directly. |
 | ONS cached batch scoring + custom updates + candidate restriction | [`gov_orgs_ons_cached_all.py`](../examples/gov_orgs_ons_cached_all.py) | Use cached scoring and custom updates with the same trigram lists. |
+| ONS default, 4 or 8 chains | [`gov_orgs_ons_parallel.py`](../examples/gov_orgs_ons_parallel.py) | Run independent chains of ONS default and pool the draws. |
+| ONS cached + updates + restriction, 4 or 8 chains | [`gov_orgs_ons_cached_all_parallel.py`](../examples/gov_orgs_ons_cached_all_parallel.py) | Run the same chain counts with all three options enabled. |
 | Synthetic | [`synthetic_simple.py`](../examples/synthetic_simple.py) | Match 12 noisy measurements to 32 possible partners and estimate one shared offset. |
+| Large synthetic | [`synthetic_large.py`](../examples/synthetic_large.py) | Fit the same offset model to 256 measurements and 1,024 possible partners. |
 
 ## Profile key
 
@@ -32,6 +35,7 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | [Candidate lists](results/S7-3-candidates/20261229T133222.078009Z/) | Check each A row’s allowed B partners with Python sets and sample only from its list when supplied. | `fe644cf + changes` |
 | [Posterior reuse](results/S7-4-reuse/20261229T133327.933217Z/) | Reuse the accepted log posterior when updating the next parameter in the same sweep. | `fe644cf + changes` |
 | [Adaptive widths](results/S7-5-adaptive/20261229T185918.600000Z/) | Adjust each parameter’s initial slice width using its expansion and shrinkage counts during burn-in. | `fe644cf + changes` |
+| [Parallel chains](results/S9-1-chains/) | Run independent chains concurrently, one thread per chain. | `918e580 + changes` |
 
 ## Warm benchmarks · median ms per sweep · 5 runs · speedup over the previous profile
 
@@ -47,6 +51,23 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | ONS cached batch scoring + custom updates | — | — | — | — | — | — | — | [3.77](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring-custom-updates.json) | — |
 | ONS cached batch scoring + custom updates + candidate restriction | — | — | — | — | — | — | — | [2.38](results/S7-5-adaptive/20261230T011758.993116Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | — |
 | Synthetic | 0.34763 | 0.25176 (1.38×) | 0.00457 (55.10×) | 0.00474 (0.96×) | 0.00435 (1.09×) | 0.00426 (1.02×) | 0.00457 (0.93×) | 0.00430 (1.06×) | — |
+
+## CPU parallelism · median ms per call · 5 runs · speedup over the previous profile
+
+| Workload | Chains × sweeps | Adaptive widths (serial) | Parallel chains (8 threads) |
+|---|---:|---:|---:|
+| ONS default | 1 × 10 | [582.46](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-ons-default.json) | [583.92](results/S9-1-chains/20261230T023814.330309Z/benchmark-ons-default.json) (1.00×) |
+| ONS default | 4 × 10 | [2,368.24](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-ons-default.json) | [597.88](results/S9-1-chains/20261230T023842.826957Z/benchmark-ons-default.json) (3.96×) |
+| ONS default | 8 × 10 | [4,757.43](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-ons-default.json) | [621.79](results/S9-1-chains/20261230T023911.321390Z/benchmark-ons-default.json) (7.65×) |
+| ONS cached + updates + restriction | 1 × 10 | [23.60](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [23.99](results/S9-1-chains/20261230T023814.330309Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (0.98×) |
+| ONS cached + updates + restriction | 4 × 10 | [53.43](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [25.71](results/S9-1-chains/20261230T023842.826957Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (2.08×) |
+| ONS cached + updates + restriction | 8 × 10 | [92.51](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) | [31.30](results/S9-1-chains/20261230T023911.321390Z/benchmark-ons-cached-batch-scoring-custom-updates-candidate-restriction.json) (2.96×) |
+| Synthetic | 1 × 500 | [2.25](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-synthetic.json) | [2.37](results/S9-1-chains/20261230T023814.330309Z/benchmark-synthetic.json) (0.95×) |
+| Synthetic | 4 × 500 | [8.52](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-synthetic.json) | [3.01](results/S9-1-chains/20261230T023842.826957Z/benchmark-synthetic.json) (2.83×) |
+| Synthetic | 8 × 500 | [16.66](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-synthetic.json) | [3.97](results/S9-1-chains/20261230T023911.321390Z/benchmark-synthetic.json) (4.19×) |
+| Large synthetic | 1 × 50 | [135.74](results/S7-5-adaptive/20261230T023512.993865Z/benchmark-synthetic-large.json) | [135.85](results/S9-1-chains/20261230T023814.330309Z/benchmark-synthetic-large.json) (1.00×) |
+| Large synthetic | 4 × 50 | [538.76](results/S7-5-adaptive/20261230T023541.991251Z/benchmark-synthetic-large.json) | [139.47](results/S9-1-chains/20261230T023842.826957Z/benchmark-synthetic-large.json) (3.86×) |
+| Large synthetic | 8 × 50 | [1,076.72](results/S7-5-adaptive/20261230T023626.595340Z/benchmark-synthetic-large.json) | [145.53](results/S9-1-chains/20261230T023911.321390Z/benchmark-synthetic-large.json) (7.40×) |
 
 ## ONS profiles · seconds per call · 1 chain × 10 sweeps
 

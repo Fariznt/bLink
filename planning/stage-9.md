@@ -1,100 +1,82 @@
 # Stage 9 proposal · CPU parallelism
 
-**Give each call a thread budget. Run independent chains first, then use spare cores to score the current row's candidates and the current proposal's groups.** Keep every random draw and every change to the matching in the original order. This speeds up both a fixed set of chains and a single long chain.
+Add a keyword-only `n_threads=1` to [link](../linkage/engine.py#L254). It sets the total sampler thread budget for a call. The user still chooses how many chains to sample with `n_chains`. The three levels below work together automatically. The engine chooses chunk sizes internally. `n_threads` is the only new public argument.
 
-Stage 9 covers three changes to the generic CPU engine. The [cached ONS workloads](../profiling/summary.md) are already profiled on the serial engine. Stage 10 profiles the completed CPU implementation. Keep the current Gibbs sweep, candidate order, inverse-CDF draw, swaps, cycles and slice sampler throughout. No new sampling algorithm or backend abstraction is needed.
+**Running example.** Request three chains and eight threads on default ONS. The user supplies a compiled likelihood and prior. There is no `score_row` or `update_params`.
 
-**Decision for review.** May a threaded `score_row` receive a subset of the current candidates? I recommend yes when the caller opts into threading. The serial default keeps one call per row. The cache and both other forms of threading work with either decision.
+## Level 1 · Run independent chains together
 
-## What the measurements say
+Start one worker per chain up to the thread budget. Divide the budget equally among active chains, round down and leave any remainder unused. Each team includes its chain's own worker. Keep team sizes fixed for the call.
 
-The [last serial profiles](../profiling/summary.md) explain why both loops matter. In ten default ONS sweeps, links take 292 ms and parameters take 289 ms. Even free link scoring would leave about half the runtime. With custom updates, links take 96–97% of unrestricted runtime. With restricted candidates and generic updates, parameters take 294.5 ms and links only 5.1 ms.
+With three chains and eight threads, each chain gets **two threads**. The sampler uses six threads and leaves two unused. Follow the first chain through the next two levels. Its two threads work together first on links, then on parameters.
 
-I tried a Python thread pool and two small OpenMP loops against `1b1eafb` on the eight-core Ryzen 9 8945HS. These are feasibility measurements. Stage 10 should repeat them on the packaged implementation. All tested configurations reproduced the serial link and parameter arrays byte for byte and returned the same tuning cutoff.
+If chains outnumber threads, queue the extra chains and give each active chain one thread. Each chain keeps its own seed, iteration count, burn-in and weight in the results.
 
-### One chain with the original callbacks
+## Level 2 · Score candidates for one link together
 
-Median warm milliseconds per sweep over three calls of ten sweeps with [profiling inputs](../profiling/workloads.py), seed 1, swaps off. Times include `link()` setup and storage. Candidate construction and JIT compilation are **excluded**, so restricted timings have a different boundary from the archived benchmarks.
+For one unknown A row, the [link step](../linkage/_sampler.c#L124) finds 961 eligible B partners including the current partner. Divide the list into chunks of **481 and 480**.
 
-| ONS workload | Serial | 4 threads | 8 threads | Speedup at 8 |
-|---|---:|---:|---:|---:|
-| Default | 58.57 | 17.06 | 11.36 | 5.16× |
-| Batch scoring | 51.05 | 15.00 | 9.57 | 5.34× |
-| Custom updates | 30.91 | 8.76 | 4.92 | 6.28× |
-| Both callbacks | 23.33 | 6.85 | 3.97 | 5.87× |
-| Restricted, default | 31.73 | 9.51 | 6.08 | 5.22× |
-| Restricted, both callbacks | 1.46 | 0.86 | 1.21 | 1.21× |
+**Without `score_row`**, each thread calls `loglik` once per candidate in its chunk. It uses a private copy of the group's partners so it can substitute a candidate without affecting other threads. Each thread writes scores into its own part of the output array.
 
-Default ONS at eight threads took **35.13 ms** with only candidate scoring parallel and **36.46 ms** with only group evaluation parallel. Combining them cut it to **11.36 ms**. The shortest restricted case was noisy at eight threads (0.68–4.95 ms per sweep).
+Once all scores are ready, the chain's worker draws one partner in the original candidate order and updates availability. Only then does it move to the next A row. This keeps two rows from claiming the same B.
 
-A separate check used the example starting values, swaps on, 400 sweeps and 200 discarded, once per configuration. Default ONS went from 24.71 s to 4.25 s with eight threads and recovered 39/40 links with mean P(true) 0.9801. Both callbacks went from 9.35 s to 1.54 s, or 0.502 s to 0.234 s with restriction. A single synthetic chain of 500 sweeps **slowed from 2.59 to 6.57 ms** when we threaded its 12-group density loop. Keep small loops serial.
+### If the user supplies a batch scorer
 
-### Separating caching from threading
+The [interface](interface.md#what-happens-in-one-round) currently promises one call per row. The approved change lets two threads call the same function concurrently, one with 481 candidates and one with 480. Only `candidates` and the matching `out` slice differ. The function signature stays the same. A candidate must receive the same score in either a partial or a full batch. We still draw once from all 961 scores. Serial scoring keeps one call per row.
 
-A second CPU probe compared the existing and cached versions of the ONS `score_row` callback at both thread counts. Each cell is the median warm milliseconds per full sweep over three 50-sweep calls, one chain, seed 1, swaps off. Candidate lists were prepared before timing. Each configuration matched its workload's original serial link and parameter draws byte for byte and had the same tuning cutoff.
+Dev note: I'll allow it.
 
-| ONS workload | Original, 1 thread | Cached, 1 thread | Original, 8 threads | Cached, 8 threads |
-|---|---:|---:|---:|---:|
-| Batch scoring, generic slice updates | 53.00 | 33.16 | 8.96 | 6.51 |
-| Both callbacks | 23.46 | 3.92 | 3.76 | 0.89 |
-| Both callbacks, restricted | 1.35 | 1.01 | 0.62 | 0.32 |
+The [cached ONS scorer](../examples/gov_orgs_ons_model.py#L150) is already implemented and [profiled](../profiling/summary.md). Its lookup table is local to each call, so each chunk builds its own table. Repeated setup can outweigh the savings on short lists. Keep small batches serial and measure the cutoff with both scorers.
 
-With both callbacks and unrestricted candidates, caching alone gave **5.99×** on one thread. Threading the cached workload gave another **4.4×**. Caching makes each candidate cheaper, so tune the minimum work per thread with the cache enabled. The default ONS workload has no `score_row` and gets no benefit from this cache.
+### Measure when to split a row
 
-### Multiple chains with the original callbacks
+With eight threads on one chain, 961 candidates give each worker 120 or 121 scores. Short restricted lists may be faster on one thread. Choose an internal cutoff based on actual scoring time, including callback setup and thread coordination.
 
-Fixed work, median of three warm calls. Each row compares the same seeds, chains and sweeps. The eight-chain trial used one thread per chain. The four-chain trial compared ways to split eight cores.
+Time the same ONS candidate subsets with 1, 2, 4 and 8 threads. Test 1, 8, 16, 32, 64, 128, 256, 512 and 961 candidates, then refine near the crossover. Repeat for scalar, batch and cached batch scoring. Use the serial loop when splitting does not reliably save time.
 
-| ONS workload | Chains × sweeps | Serial | Concurrent chains × threads each | Wall time | Speedup |
-|---|---:|---:|---:|---:|---:|
-| Default | 8 × 10 | 4.767 s | 8 × 1 | 0.659 s | 7.23× |
-| Both callbacks | 8 × 10 | 1.855 s | 8 × 1 | 0.264 s | 7.03× |
-| Default | 4 × 10 | 2.373 s | 4 × 1 | 0.605 s | 3.92× |
-| Default | 4 × 10 | 2.373 s | 4 × 2 | 0.333 s | 7.13× |
-| Default | 4 × 10 | 2.373 s | 2 × 4 | 0.356 s | 6.66× |
-| Default | 4 × 10 | 2.373 s | 1 × 8 | 0.393 s | 6.04× |
+Validate the cutoff on complete unrestricted and restricted ONS sweeps with unchanged candidate lists. Check the cheap synthetic scorer as well. Record the cutoff and actual worker counts in benchmark metadata.
 
-The local, Git-ignored `scratch/stage9/` directory holds the original probe scripts and logs. The second CPU comparison reused the cached callback and OpenMP probe with the settings above. The probes use temporary code substitutions and fixed-size workloads. No package changes are needed to reproduce them locally.
+## Level 3 · Score groups for one parameter proposal together
 
-## Implementation order
+After the link sweep, the slice sampler tries a new value for one parameter. To evaluate that proposal, it checks the prior first. If the prior allows the value, [density](../linkage/_sampler.c#L264) needs a likelihood contribution from each of 107 company groups, including groups with known links.
 
-### 9.1 · Run chains concurrently and measure wall time
+Split those groups into **54 and 53**. Each thread reads the same proposed parameters and fixed links for this evaluation. Store one number per group, then add the numbers to the prior in the original order to preserve floating-point rounding. The sampler can now decide what value to try next.
 
-Add a keyword-only `n_threads=1` to [link](../linkage/engine.py#L254). Keep `n_chains` purely statistical. Never create extra chains, shorten burn-in or split iterations across workers. With budget T and C chains, use at most min(T, C) chain workers. Once the native loops land, give each active chain floor(T / min(T, C)) threads **including** its caller. Leave remainders idle initially. For example, four chains with eight threads use four teams of two.
+### Custom parameter updates
 
-- Move the [chain loop body](../linkage/engine.py#L407) into a task. Build the shared sampler and compile adapters once before dispatch. Use a bounded `ThreadPoolExecutor` with a direct path for one worker. [The binding](../linkage/_bindings.py#L48) already releases the GIL. Processes would add startup, model compilation and data sharing costs.
-- Spawn seed streams in chain order. Initialize each generator and seed Numba's callback RNG **on the executing worker for every chain**, including reused workers. Keep links, tuning, work buffers and RNGs private. Share read-only inputs and write directly to the allocated output slice by chain index. Join before returning or propagating errors. Take the maximum tuning cutoff after joining.
-- Give each profiled chain a private timer. The current [profiler](../profiling/profile_engine.py) reads a context variable and subtracts phase times from elapsed time. Overlapping phases break that calculation. Report wall time separately from per-chain phase times. Preserve the single-chain fields.
+Each chain can run its own [custom update](../linkage/_sampler.c#L337) concurrently with other chains. Within a chain the engine calls it once. It can write several parameters, use random draws and depend on earlier changes. For example, [ONS](../examples/gov_orgs_ons_model.py#L184) draws the employment standard deviation before using it to draw the mean. The two name parameters left for slice sampling still use Level 3.
 
-### 9.2 · Score one row across cores
+If a model spends substantial time here, its author could parallelize independent work inside the callback, such as tallying agreements by state. Measure callback time separately first. Keep seeded draws in order and avoid additional thread pools exceeding the budget. In the [cached ONS profile with custom updates](../profiling/results/S7-5-adaptive/20261230T011822.176897Z/profile-ons-cached-batch-scoring-custom-updates.json), all parameter work outside the two name parameters took about 0.2 ms across ten sweeps.
 
-Two unknown rows can compete for the same B partner. Within one row, every candidate can be scored independently while its siblings and parameters stay fixed.
+### One-to-one matching
 
-In [sweep](../linkage/_sampler.c#L124), form exactly the current candidate list, including the old partner. ONS has 961 choices per unrestricted update. Divide contiguous ranges among workers. For scalar scoring, copy the gathered group partners into private scratch before changing `pos`. For batch scoring, pass each chunk and its matching output slice to `score_row`. Join, validate and call the existing `draw` once. Only the chain's caller changes the free pool or owner map. Keep swaps and cycles serial.
+With [no group labels](../linkage/engine.py#L210), each A row forms its own group. Level 3 splits the rows across threads even though each group contains just one pair. Level 2 applies whenever there are spare B rows. Equal file sizes use serial swaps instead, so skip candidate threading entirely. Level 1 still applies.
 
-**API decision.** The [interface](interface.md#what-happens-in-one-round) currently says one batch call per row. For opt-in threaded runs, allow multiple calls on disjoint candidate slices. Each score must depend only on the candidate, group, parameters and data. Document that scoring must be deterministic and safe to call concurrently. Preserve the single call when serial. Keep random custom updates on the chain's caller. If the one-call guarantee must hold in every mode, parallelize only the scalar candidate loop in this step. Batch users would still benefit from the ONS cache where applicable, concurrent chains and parallel group evaluations.
+Decide once per chain whether there are enough groups to thread. For small problems use the existing serial density loop without launching workers or allocating a parallel results buffer. Measure the overhead against the current engine on the 12-row synthetic example and test a larger one-to-one case with both equal and unequal file sizes.
 
-### 9.3 · Evaluate groups across cores
+## Implementation notes
 
-In [density](../linkage/_sampler.c#L264), check the prior first and retain the early rejection. At a fixed proposal, all 107 ONS group likelihoods can be evaluated independently, including the known links. Store one result per group. Add them to the prior in the original group order to preserve rounding and subsequent slice decisions. Keep coordinate updates, bracket expansion, shrinkage and width adaptation sequential. This also helps equal-size and restricted problems where candidate parallelism buys little.
+1. **Chains.** Build the shared sampler and compile adapters once. Use a bounded Python thread pool around the [chain loop](../linkage/engine.py#L407), with a direct path for one active chain. [The C binding](../linkage/_bindings.py#L48) releases the GIL. Spawn seeds in chain order and seed the callback RNG on the executing worker for every chain, including reused workers. Keep mutable state private, write results by chain index and take the maximum tuning cutoff after joining.
+2. **Candidates and groups.** Use optional OpenMP with explicit per-chain team sizes and contiguous ranges. Reuse scratch buffers. Require deterministic, thread-safe scoring. Collect callback errors by index and report them after joining. Keep the existing random draws, swaps, cycles and slice decisions serial within each chain. Without OpenMP, retain chain parallelism and report unavailable inner threading.
+3. **Small workloads.** Tune Level 3 independently of candidate chunk size. Test 32–64 groups as starting thresholds. A single synthetic chain slowed from 2.59 to 6.57 ms when the prototype threaded just 12 groups. Avoid nested BLAS or Numba worker pools in benchmarks.
 
-### Shared implementation choices for 9.2 and 9.3
+## Evidence from CPU prototypes
 
-Use optional OpenMP with explicit team sizes on each region and static contiguous partitions first. Keep state per chain, allocate scratch once, and collect callback failures by index for deterministic reporting after the join. Avoid global runtime settings. Test builds with and without OpenMP, keeping chain threads available on both. Report when requested inner parallelism is unavailable. Keep BLAS and Numba worker pools at one in benchmarks and document oversubscription risks for threaded user callbacks.
+Default ONS uses no optional callbacks. The first check isolates Level 1. The second holds the chain count at one and adds Levels 2 and 3 in order.
 
-The probe skipped candidate loops under 128 entries and always threaded density. Start by testing a similar cutoff for candidates and a 32–64 group minimum for density. Counts alone can mislead for cheap callbacks. Benchmark a cheap wide model as well as ONS before choosing defaults. Only try persistent native teams if measured barrier costs justify the added complexity.
+| Work held fixed | Change | Before | After |
+|---|---|---:|---:|
+| Eight chains, ten sweeps each | Level 1, eight concurrent chains | 4.77 s | 0.66 s |
+| One chain, time per sweep | Level 2, eight threads scoring candidates | 58.57 ms | 35.13 ms |
+| Same chain, time per sweep | Add Level 3 using the same eight threads | 35.13 ms | 11.36 ms |
 
-## Deferred CPU experiments
+These are medians of three warm calls on the eight-core Ryzen 9 8945HS using ten sweeps, seed 1 and swaps off. The prototypes reproduced all seeded draws and tuning cutoffs. Local scripts and logs are in `scratch/stage9/`.
 
-- The [earlier row-round idea](later.md) scores ahead across rows. ONS has 33, 6 and 1 unknown rows in successive group rounds. Revisit only if splitting the live candidate list stalls on a representative workload. Keep the existing draw order for Stage 9.
-- For much larger sparse problems, test parallel updates across different groups with disjoint eligible sets. The current restricted ONS data gives 13 ordered waves for 40 short rows.
-- Consider explicit SIMD only after profiling the cached callback. Preserve floating-point order and avoid relaxed math in the sampler.
-- Track restricted name preprocessing separately. Computing the 780 eligible similarities instead of all 288,000 reduced the warm helper time from 1.75 s to 6.9 ms in a separate probe. The existing sampler benchmarks prepare this matrix outside the timer.
+## Stage 10 · Verification and profiling
 
-## Stage 10 acceptance plan
+- Compare full seeded arrays and tuning across thread counts, including budgets that leave a remainder, queued chains, both batch scorers, custom random updates, equal-size swaps, restricted cycles and callback errors. Keep the [accuracy checks](../tests/README.md).
+- Measure one level at a time using the [benchmark driver](../profiling/benchmark.py). Hold workload, scorer and total draws fixed. Keep five warm repeats and the existing timing boundaries. Record actual team sizes, build settings, peak memory and cold starts. Give each chain a private timer and report wall time separately because phases overlap.
+- Test 1, 2, 4 and 8 threads, then check 16 hardware threads. Verify that three chains get two threads each with either a six-thread or an eight-thread budget. Target at least 3× for one default ONS chain and 5× for eight fixed chains on this machine. Check that serial and tiny workloads stay within 5% of baseline after timing noise.
+- Check longer runs with swaps and compare per-chain link frequencies and effective samples per second. Seeded equality alone cannot establish convergence.
 
-- Measure each implementation step separately. For the three pairs of original and cached ONS workloads, repeat the four-way comparison above using the packaged engine. Compare thread counts with the same callback and compare callbacks at the same thread count. Keep default ONS as the main measure of generic engine speedup.
-- Extend the [benchmark driver](../profiling/benchmark.py) with chain and thread budgets, actual team sizes, build flags and separate controls for the two native loops during experiments. Keep the same timing boundaries and five warm repeats for each selected workload. Report cold calls, warm median and dispersion, elapsed time per single-chain sweep, and aggregate sweeps per second for fixed multi-chain work.
-- Sweep 1, 2, 4 and 8 threads, with 16 as a check on simultaneous multithreading. Repeat longer runs with swaps, include cheap wide and large sparse cases, and check peak memory. Proposed goals on this machine are at least 3× on one default ONS chain and 5× on eight fixed chains, with serial and tiny workloads within 5% of baseline after accounting for noise.
-- Extend [binding tests](../tests/unit/test_bindings.py) across worker counts, including more chains than workers, custom RNG updates, scalar and batch paths, ties, partial chunks, all-fixed links, equal-size swaps, restricted cycles, invalid scores and callback errors. Compare full seeded arrays and tuning on the same build. Keep the [existing accuracy gates](../tests/README.md).
-- Investigate the earlier seed disagreement separately. Compare per-chain link frequencies before pooling, parameter diagnostics and effective samples per second on longer runs. Identical seeded output isolates scheduling errors. It cannot establish convergence.
+Defer [scoring ahead across rows](later.md), sparse row scheduling, explicit SIMD and name preprocessing until the CPU results show where more work would help.

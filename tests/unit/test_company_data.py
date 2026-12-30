@@ -13,15 +13,17 @@ from linkage.preprocessing import trigram_candidates
 
 class CompanyDataTest(unittest.TestCase):
     def test_source_and_prepared_data(self):
-        """Both experimental CSVs can be regenerated from the checked-in inputs."""
+        """Regenerate all experimental CSVs from the checked-in inputs."""
         original = SOURCE.parents[1] / "research-prototype-files" / SOURCE.name
         self.assertEqual(SOURCE.read_bytes(), original.read_bytes())
         with TemporaryDirectory() as directory:
             ons = Path(directory) / "gov_orgs_ons.csv"
             synthetic = Path(directory) / "synthetic_simple.csv"
+            large = Path(directory) / "synthetic_large.csv"
             write_ons(SOURCE, ons)
             write_synthetic(synthetic)
-            for output in (ons, synthetic):
+            write_synthetic(large, n_a=256, n_b=1024)
+            for output in (ons, synthetic, large):
                 self.assertEqual(output.read_bytes(), (DATA / output.name).read_bytes())
 
     def test_simulated_links(self):

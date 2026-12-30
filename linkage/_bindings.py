@@ -13,7 +13,7 @@ from . import _callbacks
 
 
 class Timers(ct.Structure):
-    """Accumulate phase times across chains. ONS profiles time the first two parameters separately."""
+    """Accumulate phase times for one chain. ONS profiles time the first two parameters separately."""
     _fields_ = [
         ("link_sampling_s", ct.c_double), ("parameter_sampling_s", ct.c_double),
         ("prefix_s", ct.c_double), ("prefix_length", ct.c_int64),
@@ -100,7 +100,7 @@ class Sampler:
         self.batch = _callbacks.batch(score_row, layout) if score_row is not None else None
         self.update = _callbacks.update(update_params, layout) if update_params is not None else None
 
-    def run(self, links, free, theta, rng, samples, parameters, tune):
+    def run(self, links, free, theta, rng, samples, parameters, tune, stats=None):
         """Run one chain in C and store its link and parameter draws in place.
 
         Parameters
@@ -119,6 +119,8 @@ class Sampler:
             Output array for the parameter values after each sweep.
         tune : int
             Maximum number of initial sweeps for adjusting slice widths.
+        stats : Timers or None
+            Private phase counters for this chain when profiling.
 
         Returns
         -------
@@ -132,7 +134,6 @@ class Sampler:
         candidates = np.empty(capacity, dtype=np.int64)
         scores = np.empty(len(candidates))
         updated = np.empty(len(theta), dtype=np.uint8)
-        stats = timers.get()
         chain = _Chain(
             na=len(links), nb=len(free), niter=len(samples), p=len(theta),
             ngroups=len(self.offsets) - 1, nunknown=len(self.unknown),
@@ -162,9 +163,11 @@ class Sampler:
             chain.owner = owner.ctypes.data
             chain.path = path.ctypes.data
             chain.seen = seen.ctypes.data
-        if stats is not None and not hasattr(stats, "started"):
+        if stats is not None:
             stats.started = perf_counter()
         error = _run(ct.byref(chain))
+        if stats is not None:
+            stats.finished = perf_counter()
         if error:
             message = error.decode()
             if "raised an exception" in message:

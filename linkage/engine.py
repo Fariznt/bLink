@@ -1,5 +1,6 @@
 """Sequential Gibbs sweeps over links followed by model parameter updates."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
 import warnings
@@ -253,7 +254,7 @@ def _fixed_links(known_links, n_a, n_b):
 
 def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
          known_links=None, n_chains=1, seed=None, score_row=None, update_params=None,
-         within_group_swaps=False, candidates=None, burn_in=None):
+         within_group_swaps=False, candidates=None, burn_in=None, *, n_threads=1):
     """Sample one-to-one assignments of A rows to B rows and model parameters.
 
     Each chain starts with a random assignment of the unknown links. Each
@@ -288,7 +289,7 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         Fixed zero-based B indices, with ``-1`` for unknown links. Fixed
         indices must be unique. By default all links are unknown.
     n_chains : int, default 1
-        Positive number of independent chains to run sequentially.
+        Positive number of independent chains to sample.
     seed : int, optional
         Nonnegative seed for the sampler and NumPy random draws inside
         Numba-compiled parameter updates. By default use fresh entropy.
@@ -319,6 +320,9 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         ``n_iter // 5``. Slice widths adapt for at most
         ``min(burn_in, 400, n_iter // 5)`` sweeps. Zero disables tuning.
         The returned arrays keep all ``n_iter`` draws.
+    n_threads : int, keyword-only, default 1
+        Positive limit on concurrent chains. Extra chains wait for a worker.
+        Each chain uses one thread. The default runs chains sequentially.
 
     Returns
     -------
@@ -339,8 +343,10 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
     -----
     Callbacks must leave inputs unchanged except for the designated outputs
     of ``score_row`` and ``update_params``. Use Numba's ``@njit`` to compile them.
-    All callbacks must be compiled. Each chain runs in one call to the C
-    sampler. Chains run sequentially.
+    Each chain runs in one call to the C sampler. Concurrent chains share
+    model data and callbacks, so callbacks must be safe to run concurrently.
+    With a fixed seed, chain order and random streams are independent of
+    the thread count.
 
     When the files have equal sizes, every B row is occupied. The sampler
     uses ``loglik`` to choose between keeping and swapping two unknown links.
@@ -371,6 +377,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
     for name, count in (("n_a", n_a), ("n_b", n_b), ("n_iter", n_iter), ("n_chains", n_chains)):
         if not isinstance(count, (int, np.integer)) or count < 1:
             raise ValueError(f"{name} must be a positive integer")
+    if isinstance(n_threads, bool) or not isinstance(n_threads, (int, np.integer)) or n_threads < 1:
+        raise ValueError("n_threads must be a positive integer")
     if burn_in is None:
         burn_in = n_iter // 5
     _check_burn_in(burn_in, n_iter)
@@ -403,9 +411,13 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
                                 loglik, log_prior, score_row, update_params, allowed)
     samples = np.empty((n_chains, n_iter, n_a), dtype=np.int64)
     parameters = np.empty((n_chains, n_iter, len(theta0)))
-    tuning = 0
-    for chain, stream in enumerate(np.random.SeedSequence(seed).spawn(n_chains)):
-        # The engine uses a local Generator. Compiled updates use Numba's own RNG.
+    streams = np.random.SeedSequence(seed).spawn(n_chains)
+    timers = _bindings.timers.get()
+
+    def run_chain(chain):
+        # Index streams and outputs by chain, even when workers are reused.
+        # Numba's NumPy RNG is thread-local, so seed it on the executing thread.
+        stream = streams[chain]
         rng = np.random.default_rng(stream)
         if update_params is not None:
             _seed_callback(stream.spawn(1)[0].generate_state(1)[0])
@@ -421,7 +433,14 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
             _candidates.match(allowed, links, unknown, n_b, rng)
         free[links] = False
 
-        used = sampler.run(links, free, theta, rng, samples[chain], parameters[chain], tune)
-        tuning = max(tuning, used)
+        stats = timers[chain] if timers is not None else None
+        return sampler.run(links, free, theta, rng, samples[chain], parameters[chain], tune, stats)
+
+    workers = min(int(n_threads), int(n_chains))
+    if workers == 1:
+        tuning = max(map(run_chain, range(n_chains)))
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            tuning = max(pool.map(run_chain, range(n_chains)))
 
     return LinkResult(samples, parameters, burn_in=burn_in, tuning=tuning)

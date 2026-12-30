@@ -1,5 +1,6 @@
 """Isolated worker for the C sampler with Numba callbacks."""
 
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -10,7 +11,7 @@ import numpy as np
 from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
 from linkage import link
 from linkage.preprocessing import trigram_candidates
-from .workloads import SYNTHETIC
+from .workloads import LARGE, SYNTHETIC
 
 
 def inputs(config, path):
@@ -25,8 +26,10 @@ def inputs(config, path):
     """
     options = dict(n_iter=config["iterations"], n_chains=config["chains"],
                    seed=config["seed"], burn_in=config["burn_in"])
+    if config["threads"] > 1:
+        options["n_threads"] = config["threads"]
     with np.load(path) as arrays:
-        if config["case"] == SYNTHETIC:
+        if config["case"] in (SYNTHETIC, LARGE):
             a, b = arrays["a"], arrays["b"]
             options.update(loglik=synthetic.loglik, log_prior=synthetic.log_prior,
                            data=(a, b), n_a=len(a), n_b=len(b), theta0=[0.0])
@@ -78,6 +81,8 @@ def grade(result, options, truth):
     rows = truth >= 0
     best, _ = result.best_links()
     return {"tuning_sweeps": result.tuning,
+            "links_sha256": sha256(links).hexdigest(),
+            "theta_sha256": sha256(result.theta).hexdigest(),
             "correct": int((best[rows] == truth[rows]).sum()), "evaluated": int(rows.sum()),
             "mean_p_true": float((links[:, result.burn_in:, rows] == truth[rows]).mean())}
 
@@ -121,7 +126,7 @@ def main(request, response):
             blocking_s = (perf_counter_ns() - start) / 1e9
         if profile:
             from .profile_engine import profile_chain_runs
-            result, trial = profile_chain_runs(kwargs, config["case"] != SYNTHETIC)
+            result, trial = profile_chain_runs(kwargs, config["case"] not in (SYNTHETIC, LARGE))
             if config["top_k"] is not None:
                 trial["total_s"] += blocking_s
         else:
@@ -134,7 +139,15 @@ def main(request, response):
         runs.append(trial)
         del result
 
+    peak = None
+    if sys.platform in ("linux", "darwin"):
+        import resource
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform == "linux":
+            peak *= 1024
     response.write_text(json.dumps({"runs": runs, "engine": "c",
+                                    "peak_rss_bytes": peak,
+                                    "chain_workers": min(config["threads"], config["chains"]),
                                     "first_call_s": first_s,
                                     "first_call_iterations": warmup["n_iter"]}, allow_nan=False))
 

@@ -66,6 +66,7 @@ result = link(
     within_group_swaps=False,
     candidates=None,   # optional list of allowed B indices for each A row (for optimization/quicker run)
     burn_in=n_iter // 2,  # skip the first half in this example. The default is n_iter // 5.
+    n_threads=1,       # keyword-only. Run at most this many chains concurrently.
 )
 
 result.links   # int array (n_chains, n_iter, n_a): B row linked to each A row after each iteration

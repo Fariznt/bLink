@@ -6,7 +6,7 @@ Run these commands from the repository root after [installing the package](../RE
 # Unit tests for individual components
 .venv/bin/python -m unittest discover -s tests/unit -v
 
-# Integration tests that run all ten Python examples
+# Integration tests that run all thirteen Python examples
 .venv/bin/python -m unittest discover -s tests/integration -v
 
 # Reference comparisons using saved R inputs
@@ -19,8 +19,9 @@ Run these commands from the repository root after [installing the package](../RE
 ## Unit tests
 
 - [Engine](unit/test_engine.py) checks the link probabilities against small problems with known answers, including both swap methods. It also checks the parameter sampler, input validation and seeded chains.
-- [C sampler bindings](unit/test_bindings.py) check four seeded sweeps against saved Python draws, compare scalar and batched scoring, exercise concurrent calls and verify that phase timers leave the draws unchanged. They also check that invalid callbacks fail clearly.
+- [C sampler bindings](unit/test_bindings.py) check four seeded sweeps against saved Python draws, compare scalar and batched scoring, exercise concurrent calls and queued chains with random updates and verify that phase timers leave the draws unchanged. They also check that invalid callbacks fail clearly.
 - [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
+- [Profiling workloads](unit/test_workloads.py) check thread and chain counts, both synthetic datasets and the callback choices in the ONS examples.
 - [Restricted matching](unit/test_candidates.py) checks eligibility and assignments that require a three-way rotation.
 - [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores.
 - [Distributions](unit/test_distributions.py) checks log densities and probability masses.
@@ -28,11 +29,13 @@ Run these commands from the repository root after [installing the package](../RE
 
 ## Example integration tests
 
-[Ten tests](integration/test_examples.py) launch the [examples](../README.md#run-the-examples) as Python subprocesses and read their printed accuracy summaries. Every ONS run uses the same 240 A rows, 1,200 B rows, 200 fixed links and seed 1. The tests run 400 iterations and discard 200. Synthetic measurements use two chains of 500 iterations with 100 discarded per chain.
+[Thirteen tests](integration/test_examples.py) launch the [examples](../README.md#run-the-examples) as Python subprocesses and read their printed accuracy summaries. Every ONS run uses the same 240 A rows, 1,200 B rows, 200 fixed links and seed 1. The ONS tests run 400 iterations per chain and discard 200. The small synthetic example uses two serial chains of 500 iterations. The large example uses four concurrent chains of 50 iterations. Both discard the first fifth of each chain.
 
 | Module | `score_row` | `update_params` | Restriction | Minimum correct | Minimum mean P(true) |
 | --- | --- | --- | --- | ---: | ---: |
 | `gov_orgs_ons` | No | No | No | 38/40 | 0.95 |
+| `gov_orgs_ons_parallel` (4 chains) | No | No | No | 38/40 | 0.95 |
+| `gov_orgs_ons_cached_all_parallel` (8 chains) | Cached | Yes | Yes | 38/40 | 0.95 |
 | `gov_orgs_ons_score_row` | Yes | No | No | 38/40 | 0.95 |
 | `gov_orgs_ons_update_params` | No | Yes | No | 38/40 | 0.95 |
 | `gov_orgs_ons_sr_up` | Yes | Yes | No | 38/40 | 0.95 |
@@ -42,10 +45,11 @@ Run these commands from the repository root after [installing the package](../RE
 | `gov_orgs_ons_cached_updates` | Cached | Yes | No | 38/40 | 0.95 |
 | `gov_orgs_ons_cached_all` | Cached | Yes | Yes | 38/40 | 0.95 |
 | `synthetic_simple` | No | No | No | 11/12 | 0.90 |
+| `synthetic_large` | No | No | No | 248/256 | 0.95 |
 
 ## R reference comparisons
 
-These tests isolate the sampler by supplying the same input matrices to Python that the R model used. They use the default single-row sweep with `within_group_swaps=False`. The nine ONS examples load a separately generated CSV and enable within-group swaps.
+These tests isolate the sampler by supplying the same input matrices to Python that the R model used. They use the default single-row sweep with `within_group_swaps=False`. The ONS examples load a separately generated CSV and enable within-group swaps.
 
 [The link recovery tests](reference/test_check_algo_mult.py) use a [base R reader](reference/read_run.R) to extract observations from `raw.rds`. The reader requires `Rscript` on the path. The reader exports the similarity and exact-name matrices, employment totals, presence flags and group labels. It identifies the fixed links from the dataset dimensions. It returns the hidden B indices separately for evaluation. Base R is sufficient.
 

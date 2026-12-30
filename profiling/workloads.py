@@ -1,6 +1,6 @@
 """Inputs and sampler settings shared by the timing and diagnostic runs."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -31,6 +31,8 @@ class Workload:
 # The R prototype scores candidate batches and uses model-specific updates.
 R_WORKLOAD = "ons-batch-scoring-custom-updates"
 SYNTHETIC = "synthetic"
+LARGE = "synthetic-large"
+CACHED_ALL = "ons-cached-batch-scoring-custom-updates-candidate-restriction"
 WORKLOADS = {
     "ons-default": Workload(False, False),
     "ons-batch-scoring": Workload(True, False),
@@ -40,10 +42,20 @@ WORKLOADS = {
     "ons-batch-scoring-custom-updates-candidate-restriction": Workload(True, True, top_k=10),  # gov_orgs_ons_all
     "ons-cached-batch-scoring": Workload(True, False, cached_score_row=True),
     "ons-cached-batch-scoring-custom-updates": Workload(True, True, cached_score_row=True),
-    "ons-cached-batch-scoring-custom-updates-candidate-restriction": Workload(
-        True, True, top_k=10, cached_score_row=True),
+    CACHED_ALL: Workload(True, True, top_k=10, cached_score_row=True),
+    LARGE: Workload(False, False, iterations=50, chains=4, seed=7),
     SYNTHETIC: Workload(False, False, iterations=500, chains=2, seed=7),
 }
+
+# Keep the standard suite at one run per model configuration. Named multichain
+# workloads use the same (case, chains) identifiers as the original JSON runs.
+DEFAULT_WORKLOADS = tuple(WORKLOADS)
+CHAIN_CASES = {}
+for prefix, base in (("ons-default", "ons-default"), ("ons-cached-all", CACHED_ALL)):
+    for count in (4, 8):
+        name = f"{prefix}-{count}-chains"
+        CHAIN_CASES[name] = base
+        WORKLOADS[name] = replace(WORKLOADS[base], chains=count)
 
 
 def prepare(case, directory, backend, iterations=None, seed=None):
@@ -69,22 +81,26 @@ def prepare(case, directory, backend, iterations=None, seed=None):
     from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
 
     config = asdict(WORKLOADS[case])
+    case = CHAIN_CASES.get(case, case)
     if iterations is not None:
         config["iterations"] = iterations
     if seed is not None:
         config["seed"] = seed
+    is_synthetic = case in (SYNTHETIC, LARGE)
     n = config["iterations"]
-    config["burn_in"] = n // 5 if case == SYNTHETIC else n // 2
-    if case != SYNTHETIC:
+    config["burn_in"] = n // 5 if is_synthetic else n // 2
+    if not is_synthetic:
         # Record the shared starting values independently of the chain seed.
         config["ons_name_start"] = ONS_NAME_START.copy()
 
     # Prepare each dataset once for all workers in this invocation.
-    model = synthetic if case == SYNTHETIC else ons
-    inputs = directory / (model.DATA.stem + ".npz")
+    csv = synthetic.DATA if is_synthetic else ons.DATA
+    if case == LARGE:
+        csv = csv.with_name("synthetic_large.csv")
+    inputs = directory / (csv.stem + ".npz")
     if not inputs.exists():
-        if case == SYNTHETIC:
-            a, b, truth = synthetic.load_data()
+        if is_synthetic:
+            a, b, truth = synthetic.load_data(csv)
             np.savez(inputs, a=a, b=b, truth=truth)
         else:
             data, groups, known, truth, names_a, names_b = ons.load_data()
@@ -97,7 +113,7 @@ def prepare(case, directory, backend, iterations=None, seed=None):
 
     return {
         **config, "case": case, "arrays": inputs.name, "within_group_swaps": False,
-        "csv": str(model.DATA.relative_to(Path(__file__).resolve().parents[1])),
-        "csv_sha256": sha256(model.DATA.read_bytes()).hexdigest(),
+        "csv": str(csv.relative_to(Path(__file__).resolve().parents[1])),
+        "csv_sha256": sha256(csv.read_bytes()).hexdigest(),
         "inputs_sha256": sha256(inputs.read_bytes()).hexdigest(),
     }

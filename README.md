@@ -13,7 +13,9 @@ python -m venv .venv
 
 ## C sampler and callbacks
 
-Decorate every model callback with Numba's `@njit`. The [Python bindings](linkage/_bindings.py) call the C sampler once per chain and release the GIL for that call. Each chain has its own working arrays and NumPy random generator. Chains run sequentially.
+Decorate every model callback with Numba's `@njit`. The [Python bindings](linkage/_bindings.py) call the C sampler once per chain and release the GIL for that call. Each chain has its own working arrays and NumPy random generator. By default chains run sequentially. Pass `n_chains=8, n_threads=4` to run up to four at once. Each worker takes another chain when it finishes. A single chain uses one thread.
+
+The keyword-only `n_threads` defaults to 1. Parallel chains share model inputs, so treat them as read-only and avoid shared mutable state in callbacks. With a fixed seed, changing the thread count preserves chain order and draws, including NumPy random draws inside compiled parameter updates.
 
 The [Numba adapters](linkage/_callbacks.py) compile on first use and reuse code for arrays with the same dtypes and ranks. The bindings copy strided or unaligned data to aligned C-order arrays as needed. If a callback raises an exception during sampling, the sampler stops and identifies the function. To debug it, call the function directly with a small input, for example `loglik.py_func(a_rows, b_rows, theta, data)`.
 
@@ -23,7 +25,10 @@ Each command reads a prepared CSV and prints its predictions alongside the held-
 
 ```sh
 .venv/bin/python -m examples.synthetic_simple
+.venv/bin/python -m examples.synthetic_large
 .venv/bin/python -m examples.gov_orgs_ons
+.venv/bin/python -m examples.gov_orgs_ons_parallel
+.venv/bin/python -m examples.gov_orgs_ons_cached_all_parallel --chains 8
 .venv/bin/python -m examples.gov_orgs_ons_score_row
 .venv/bin/python -m examples.gov_orgs_ons_update_params
 .venv/bin/python -m examples.gov_orgs_ons_sr_up
@@ -34,15 +39,19 @@ Each command reads a prepared CSV and prints its predictions alongside the held-
 .venv/bin/python -m examples.gov_orgs_ons_cached_all
 ```
 
-The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The nine ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. They default to 4,000 iterations. Append `--iterations 400` for a shorter run.
+The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The [larger example](examples/synthetic_large.py) uses the same model with 256 rows, 1,024 possible partners and four chains running concurrently.
 
-The three cached examples pass `model.score_row_cached` as the existing `score_row` argument. For each state, a candidate either has employees there or it doesn't. The scorer calculates the two possible contributions once per batch, accounting for any employees at sibling establishments. Each candidate then needs one lookup per state. The table is local to that call. See the [benchmark results](profiling/summary.md).
+The ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. The single-chain examples default to 4,000 iterations.
 
-[Gov Orgs ONS.csv](examples/Gov%20Orgs%20ONS.csv) supplies the institution names. Employment, group membership, errors and links are simulated. The two [experimental CSVs](examples/data/) are included. To regenerate both, run `.venv/bin/python -m examples.prepare_data`. The [preparation script](examples/prepare_data.py) keeps known links in `known_b` and evaluation labels in `true_b`. A value of `-1` excludes a row from that role.
+The [default parallel example](examples/gov_orgs_ons_parallel.py) scores one candidate at a time. The [cached parallel example](examples/gov_orgs_ons_cached_all_parallel.py) uses cached batch scoring, custom updates and restricted candidates. Both default to four chains of 400 iterations with an eight-thread budget. Use `--chains 8` for eight chains and `--iterations` to change the sweeps per chain.
+
+The cached examples pass `model.score_row_cached` as the existing `score_row` argument. For each state, a candidate either has employees there or it doesn't. The scorer calculates the two possible contributions once per batch, accounting for any employees at sibling establishments. Each candidate then needs one lookup per state. The table is local to that call. See the [benchmark results](profiling/summary.md).
+
+[Gov Orgs ONS.csv](examples/Gov%20Orgs%20ONS.csv) supplies the institution names. Employment, group membership, errors and links are simulated. The three [experimental CSVs](examples/data/) are included. To regenerate them, run `.venv/bin/python -m examples.prepare_data`. The [preparation script](examples/prepare_data.py) keeps known links in `known_b` and evaluation labels in `true_b`. A value of `-1` excludes a row from that role.
 
 [Testing instructions](tests/README.md) cover unit tests, end-to-end example tests and comparisons against saved R runs. Only the R comparisons require `Rscript`.
 
-The [profiling guide](profiling/README.md) describes how to time the ten examples and compare the package with the sampler in `checkAlgoMult.r`.
+The [profiling guide](profiling/README.md) describes how to time the examples and compare the package with the sampler in `checkAlgoMult.r`.
 
 ## Restrict eligible pairs
 

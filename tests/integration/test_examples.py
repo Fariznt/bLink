@@ -10,11 +10,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class ExampleRecoveryTest(unittest.TestCase):
-    def check_example(self, module, count=40, minimum=38, min_prob=0.95):
+    def check_example(self, module, count=40, minimum=38, min_prob=0.95, extra=()):
         """Read the same output shown to a caller, including the number of graded rows."""
         command = [sys.executable, "-m", f"examples.{module}"]
         if module.startswith("gov_orgs_ons"):
             command.extend(["--iterations", "400"])
+        command.extend(extra)
         run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         summary = re.search(r"Correct links\s+(\d+)/(\d+).*\nMean P\(true\)\s+([\d.]+)", run.stdout)
@@ -28,6 +29,12 @@ class ExampleRecoveryTest(unittest.TestCase):
     def test_gov_orgs_ons(self):
         self.check_example("gov_orgs_ons")
 
+    def test_gov_orgs_ons_parallel(self):
+        self.check_example("gov_orgs_ons_parallel")
+
+    def test_gov_orgs_ons_cached_all_parallel(self):
+        self.check_example("gov_orgs_ons_cached_all_parallel", extra=("--chains", "8"))
+
     def test_gov_orgs_ons_score_row(self):
         self.check_example("gov_orgs_ons_score_row")
 
@@ -40,6 +47,9 @@ class ExampleRecoveryTest(unittest.TestCase):
 
     def test_synthetic_simple(self):
         self.check_example("synthetic_simple", count=12, minimum=11, min_prob=0.90)
+
+    def test_synthetic_large(self):
+        self.check_example("synthetic_large", count=256, minimum=248, min_prob=0.95)
 
     def test_gov_orgs_ons_restriction(self):
         """Check ONS link recovery with name-based candidate lists."""
