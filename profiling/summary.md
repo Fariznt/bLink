@@ -81,8 +81,11 @@ Starting with Parallel chains, we use eight threads on one logical CPU per physi
 
 ## ONS profiles · seconds per call · 1 chain × 10 sweeps
 
+The original R sampler corresponds to the engine’s **ONS batch scoring + custom updates** workload. R refits the name model with Stan, while the engine slice-samples the two name coefficients.
+
 | Workload | Profile | Total | Build candidate lists | Initialization | Links | Parameters | Name coefficients (included in parameters) | Other |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ONS batch scoring + custom updates | [Original R](results/r/20261228T175646.398989Z/profile-ons-batch-scoring-custom-updates.json) | 7.6190 | — | 0.0000 | 2.3180 | 5.3010 | 4.9020 | 0.0000 |
 | ONS default | Python | 71.1561 | — | 0.0005 | 28.6946 | 42.4609 | 1.0201 | 0.0002 |
 | ONS default | Numba | 1.6613 | — | 0.0005 | 0.7128 | 0.9478 | 0.0228 | 0.0002 |
 | ONS default | C | 0.9161 | — | 0.0006 | 0.3851 | 0.5303 | 0.0129 | 0.0001 |
@@ -124,7 +127,6 @@ Starting with Parallel chains, we use eight threads on one logical CPU per physi
 | ONS batch scoring + custom updates | Candidate lists | 0.2313 | — | 0.0006 | 0.2213 | 0.0093 | 0.0090 | 0.0001 |
 | ONS batch scoring + custom updates | Posterior reuse | 0.2291 | — | 0.0006 | 0.2198 | 0.0086 | 0.0083 | 0.0001 |
 | ONS batch scoring + custom updates | Adaptive widths | 0.2282 | — | 0.0006 | 0.2191 | 0.0085 | 0.0082 | 0.0001 |
-| ONS batch scoring + custom updates | R | 7.6190 | — | 0.0000 | 2.3180 | 5.3010 | 4.9020 | 0.0000 |
 | ONS candidate restriction | Candidate lists | 0.4488 | 0.0134 | 0.0011 | 0.0060 | 0.4282 | 0.0095 | 0.0001 |
 | ONS candidate restriction | Posterior reuse | 0.3823 | 0.0131 | 0.0012 | 0.0058 | 0.3620 | 0.0087 | 0.0001 |
 | ONS candidate restriction | Adaptive widths | 0.3140 | 0.0132 | 0.0011 | 0.0051 | 0.2945 | 0.0077 | 0.0001 |
