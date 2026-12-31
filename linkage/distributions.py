@@ -1,17 +1,32 @@
-"""Log densities and masses for Numba-compiled linkage models.
+"""Natural log probabilities and densities for linkage models.
 
-Each function returns one natural log score, including the normalizer.
-Use finite parameters and one-dimensional arrays for vector arguments.
-Impossible outcomes have score -inf. Check parameter support in log_prior
-before scoring a proposed value in loglik.
+Each function returns one float, including the normalizing constant. Use
+these functions in a Numba-compiled likelihood or prior. For example,
+``bernoulli_logpmf(a[i] == b[j], p)`` scores agreement on one field.
+
+Use finite parameters. To reject a proposal outside their allowed range,
+return ``-np.inf`` from your prior before evaluating the likelihood.
 """
 
 from math import inf, lgamma, log, log1p, pi
+from typing import TYPE_CHECKING
 
 import numpy as np
-from numba import carray, njit
+from numba import carray
+from numpy.typing import ArrayLike
 
 from ._bindings import beta_cache
+
+if TYPE_CHECKING:
+    # Keep the function's signature and docstring visible in editor hovers.
+    # Numba's Dispatcher type otherwise hides the decorated function's docs.
+    from typing import TypeVar
+
+    _F = TypeVar("_F")
+
+    def njit(fn: _F) -> _F: ...
+else:
+    from numba import njit
 
 
 # Allow rounding of individual probabilities stored in float32 data arrays.
@@ -19,20 +34,23 @@ _SUM_TOL = 1e-7
 
 
 @njit
-def beta_logpdf(x, alpha, beta):
-    """Evaluate the log density of a beta distribution.
+def beta_logpdf(x: float, alpha: float, beta: float) -> float:
+    """Return the beta log density of a score between zero and one.
 
     Parameters
     ----------
     x : float
-        Observation on the unit interval.
+        Observed score, such as a name similarity.
     alpha, beta : float
-        Positive shape parameters.
+        Positive shape parameters. The mean is ``alpha / (alpha + beta)``.
 
     Returns
     -------
     float
-        Log density, including the limiting value at either endpoint.
+        Log density at ``x``, or ``-inf`` outside [0, 1]. At either endpoint
+        the limiting density can be infinite. Use
+        ``zero_one_inflated_beta_logpdf`` to model exact zeros and ones as
+        separate outcomes.
     """
     if alpha <= 0 or beta <= 0:
         raise ValueError("Beta shape parameters must be positive")
@@ -53,22 +71,22 @@ def beta_logpdf(x, alpha, beta):
 
 
 @njit
-def normal_logpdf(x, mean, sd):
-    """Evaluate the log density of a normal distribution.
+def normal_logpdf(x: float, mean: float, sd: float) -> float:
+    """Return the normal log density of a measurement or difference.
 
     Parameters
     ----------
     x : float
         Observed value.
     mean : float
-        Distribution mean.
+        Expected value of ``x``.
     sd : float
-        Positive standard deviation.
+        Positive standard deviation in the same units as ``x``.
 
     Returns
     -------
     float
-        Log density at x.
+        Natural logarithm of the normal density at ``x``.
     """
     if sd <= 0:
         raise ValueError("Standard deviation must be positive")
@@ -77,20 +95,21 @@ def normal_logpdf(x, mean, sd):
 
 
 @njit
-def bernoulli_logpmf(event, p):
-    """Evaluate the log probability of a binary outcome.
+def bernoulli_logpmf(event: bool, p: float) -> float:
+    """Return the log probability of a yes-or-no outcome.
 
     Parameters
     ----------
     event : bool
-        Observed outcome.
+        Observed outcome, such as whether two records agree on a field.
     p : float
-        Probability of a true outcome, between zero and one inclusive.
+        Probability of ``True``, from zero to one inclusive.
 
     Returns
     -------
     float
-        Log probability, or negative infinity for an impossible outcome.
+        Log of ``p`` for ``True`` or of ``1 - p`` for ``False``. An impossible
+        outcome gives ``-inf``.
     """
     if not 0 <= p <= 1:
         raise ValueError("Probability must be between zero and one")
@@ -131,11 +150,22 @@ def _probabilities(probs):
 
 
 @njit
-def categorical_logpmf(k, probs):
-    """Log mass of comparison level k, a zero-based index into probs.
+def categorical_logpmf(k: int, probs: ArrayLike) -> float:
+    """Return the log probability of one comparison level.
 
-    For example, probs can give the probabilities of disagreement,
-    partial agreement and exact agreement, in that order.
+    Parameters
+    ----------
+    k : int
+        Zero-based index of the observed level.
+    probs : array_like of float, shape (n_levels,)
+        Nonnegative probabilities summing to one. For example, with levels
+        ordered as different, similar and exact, ``k=2`` selects an exact match.
+
+    Returns
+    -------
+    float
+        Log of ``probs[k]``, or ``-inf`` if the level is absent or has zero
+        probability.
     """
     p = _probabilities(probs)
     if not _is_count(k) or k >= p.size:
@@ -145,8 +175,23 @@ def categorical_logpmf(k, probs):
 
 
 @njit
-def binomial_logpmf(k, n, p):
-    """Log mass of k successes in n independent trials with probability p."""
+def binomial_logpmf(k: int, n: int, p: float) -> float:
+    """Return the log probability of exactly ``k`` successes in ``n`` trials.
+
+    Parameters
+    ----------
+    k : int
+        Observed number of successes, such as agreements across fields.
+    n : int
+        Number of independent trials, at least zero.
+    p : float
+        Success probability shared by all trials, between zero and one inclusive.
+
+    Returns
+    -------
+    float
+        Binomial log probability, or ``-inf`` for an impossible count.
+    """
     _probability(p)
     if not _is_count(n):
         raise ValueError("Number of trials must be a nonnegative integer")
@@ -159,11 +204,23 @@ def binomial_logpmf(k, n, p):
 
 
 @njit
-def multinomial_logpmf(counts, probs):
-    """Log mass of a histogram of independent comparison levels.
+def multinomial_logpmf(counts: ArrayLike, probs: ArrayLike) -> float:
+    """Return the log probability of counts across comparison levels.
 
-    Each count corresponds to one entry of probs. The number of trials
-    is the sum of counts and is treated as fixed.
+    Parameters
+    ----------
+    counts : array_like of int, shape (n_levels,)
+        Number of observations at each level. Their sum is the fixed
+        number of independent trials.
+    probs : array_like of float, shape (n_levels,)
+        Probability of each level on a single trial, in the same order as
+        ``counts``. Entries must be nonnegative and sum to one.
+
+    Returns
+    -------
+    float
+        Multinomial log probability, or ``-inf`` for impossible counts.
+        A level with zero probability may have a count of zero.
     """
     p = _probabilities(probs)
     x = np.asarray(counts)
@@ -183,8 +240,22 @@ def multinomial_logpmf(counts, probs):
 
 
 @njit
-def poisson_logpmf(k, rate):
-    """Log mass of a count with nonnegative Poisson mean rate."""
+def poisson_logpmf(k: int, rate: float) -> float:
+    """Return the Poisson log probability of an observed count.
+
+    Parameters
+    ----------
+    k : int
+        Observed count, such as the number of transcription errors.
+    rate : float
+        Expected count for the same observation. Must be nonnegative.
+
+    Returns
+    -------
+    float
+        Log probability of exactly ``k`` events, or ``-inf`` for an impossible
+        count. When ``rate=0``, only zero events are possible.
+    """
     if not 0 <= rate < inf:
         raise ValueError("Poisson rate must be finite and nonnegative")
     if not _is_count(k):
@@ -197,11 +268,22 @@ def poisson_logpmf(k, rate):
 
 
 @njit
-def dirichlet_logpdf(x, alpha):
-    """Log density of a probability vector with concentrations alpha.
+def dirichlet_logpdf(x: ArrayLike, alpha: ArrayLike) -> float:
+    """Return the Dirichlet log density of a probability vector.
 
-    Both vectors must have the same length, at least two. The support is
-    the open simplex, so x must have positive entries summing to one.
+    Parameters
+    ----------
+    x : array_like of float, shape (n_levels,)
+        Probabilities for at least two levels, such as degrees of agreement.
+    alpha : array_like of float, shape (n_levels,)
+        Positive concentrations in the same order as ``x``. The expected
+        probabilities are ``alpha / sum(alpha)``.
+
+    Returns
+    -------
+    float
+        Log density on the open simplex. Returns ``-inf`` if any probability
+        is zero or negative, or if the probabilities do not sum to one.
     """
     a = np.asarray(alpha)
     if a.ndim != 1 or a.size < 2:
@@ -225,11 +307,26 @@ def dirichlet_logpdf(x, alpha):
 
 
 @njit
-def zero_one_inflated_beta_logpdf(x, alpha, beta, p_zero, p_one):
-    """Log mass at 0 or 1 and weighted beta log density on the open interval.
+def zero_one_inflated_beta_logpdf(x: float, alpha: float, beta: float,
+                                  p_zero: float, p_one: float) -> float:
+    """Score similarities with separate probabilities for exact zeros and ones.
 
-    p_zero and p_one are unconditional probabilities. The remaining weight
-    belongs to the continuous component, including when a shape is below one.
+    Parameters
+    ----------
+    x : float
+        Observed similarity in [0, 1].
+    alpha, beta : float
+        Positive beta shape parameters for scores strictly between 0 and 1.
+    p_zero, p_one : float
+        Probabilities of observing exactly 0 and exactly 1. Each must be
+        nonnegative and their sum cannot exceed one.
+
+    Returns
+    -------
+    float
+        At 0 or 1, the log probability of that endpoint. Between them,
+        the log of the beta density multiplied by ``1 - p_zero - p_one``.
+        Impossible scores give ``-inf``.
     """
     _positive(alpha)
     _positive(beta)
@@ -248,8 +345,25 @@ def zero_one_inflated_beta_logpdf(x, alpha, beta, p_zero, p_one):
 
 
 @njit
-def gamma_logpdf(x, shape, rate):
-    """Gamma log density with mean shape / rate, including the limit at zero."""
+def gamma_logpdf(x: float, shape: float, rate: float) -> float:
+    """Return the gamma log density using the shape and rate convention.
+
+    Parameters
+    ----------
+    x : float
+        Nonnegative value, such as the precision of a measurement.
+    shape : float
+        Positive shape parameter.
+    rate : float
+        Positive reciprocal of the scale. The mean is ``shape / rate``.
+
+    Returns
+    -------
+    float
+        Log density at ``x``, or ``-inf`` for negative values. At zero the
+        result is ``inf`` for shape below one, ``log(rate)`` for shape one,
+        and ``-inf`` for shape above one.
+    """
     _positive(shape)
     _positive(rate)
     if x < 0 or x == inf:
@@ -260,8 +374,24 @@ def gamma_logpdf(x, shape, rate):
 
 
 @njit
-def inverse_gamma_logpdf(x, shape, scale):
-    """Log density of x when 1 / x follows Gamma(shape, rate=scale)."""
+def inverse_gamma_logpdf(x: float, shape: float, scale: float) -> float:
+    """Return the inverse gamma log density of a positive value.
+
+    Parameters
+    ----------
+    x : float
+        Observed value, such as a variance.
+    shape : float
+        Positive shape parameter.
+    scale : float
+        Positive scale parameter. The reciprocal ``1 / x`` follows a gamma
+        distribution with this value as its rate and the same shape.
+
+    Returns
+    -------
+    float
+        Log density at ``x``, or ``-inf`` for ``x <= 0``.
+    """
     _positive(shape)
     _positive(scale)
     if x <= 0:

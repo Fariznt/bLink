@@ -1,9 +1,11 @@
-"""Prepare raw record fields for the data argument of linkage.link."""
+"""Compare text fields or restrict which records can match."""
 
+from collections.abc import Sequence
 import re
 
 import numpy as np
 from numba import njit
+from numpy.typing import ArrayLike
 
 
 @njit
@@ -101,20 +103,34 @@ def _token_set_ratio(left, right):
     return max(prefix, _edit_similarity(a, b))
 
 
-def token_set_similarity(values_a, values_b):
-    """Compare every pair of strings using case-sensitive token sets.
+def token_set_similarity(values_a: Sequence[str], values_b: Sequence[str]) -> np.ndarray:
+    """Return a matrix of text similarities for all A and B row pairs.
 
     Parameters
     ----------
     values_a, values_b : sequence of str
-        Text fields in each file. Punctuation and repeated tokens are ignored.
+        One text value per row in each file. Comparison is case-sensitive.
+        Punctuation separates words. Word order and repetitions are ignored.
 
     Returns
     -------
     ndarray of float, shape (len(values_a), len(values_b))
-        Similarities in [0, 1]. A token subset scores one. A string without
-        alphanumeric tokens scores zero. Other pairs use normalized edit
-        similarity with shared tokens first, including adjacent transpositions.
+        ``scores[a, b]`` is the similarity of A row ``a`` and B row ``b``,
+        from 0 to 1. A nonempty set of words scores 1 against any set
+        containing all of them. Text with no letters or digits scores 0.
+
+    Notes
+    -----
+    For partial matches, the score is the larger of the normalized edit
+    similarity with shared words first and the fraction of the shorter
+    text covered by the shared words. Swapping adjacent characters counts
+    as one edit.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import token_set_similarity
+    >>> token_set_similarity(["River Bank"], ["Bank, River", "XYZ"]).tolist()
+    [[1.0, 0.0]]
     """
     left = [_tokens(value) for value in values_a]
     right = [_tokens(value) for value in values_b]
@@ -142,38 +158,47 @@ def _trigrams(text):
     return {text[i:i + 3] for i in range(len(text) - 2)}
 
 
-def trigram_candidates(values_a, values_b, top_k=10, *, known_links=None, groups=None):
-    """Find the B rows whose text most closely matches each A row.
+def trigram_candidates(values_a: Sequence[str], values_b: Sequence[str], top_k: int = 10, *,
+                       known_links: ArrayLike | None = None,
+                       groups: ArrayLike | None = None) -> list[list[int]]:
+    """Return candidate B row indices for each A row based on text similarity.
 
-    Compare sets of three-character strings, ignoring case and repeated
-    whitespace. The score is twice the number of shared strings divided
-    by the sum of the two set sizes (Dice similarity).
+    Pass the result as ``candidates`` to ``link`` to rule out all other pairs.
+    The score is the Dice similarity of sets of overlapping three-character
+    strings, ignoring case and collapsing repeated whitespace.
 
     Parameters
     ----------
     values_a, values_b : sequence of str
-        One text value per row of each file.
+        One text value per row in each file.
     top_k : int, default 10
-        Keep the highest-scoring B rows, including ties for the last place.
-        If fewer than this many B rows share any three-character string,
-        all remaining B rows tie at zero and are included.
-    known_links : array_like of int, shape (n_a,), optional
-        Fixed B index or -1 per A row. A fixed B cannot appear in an
-        unknown row's list. By default all links are unknown.
-    groups : array_like of int, shape (n_a,), optional
-        Give unknown rows in the same group all candidates found for any
-        of them. By default each row keeps its own candidates.
+        Keep the best ``top_k`` eligible matches and all ties at the cutoff.
+        Must be positive. If fewer than ``top_k`` scores are positive, all
+        eligible B rows are included.
+    known_links : array_like of int, shape (len(values_a),), optional
+        Fixed zero-based B index for each A row, or ``-1`` for an unknown
+        match. Fixed partners are reserved for their known A rows.
+    groups : array_like of int, shape (len(values_a),), optional
+        Pool the candidate lists of unknown A rows with the same group
+        label. By default each row keeps its own list.
 
     Returns
     -------
     list of list of int
-        Allowed B indices per A row, sorted by index. A known link gives
-        a one-element list. Pass the result to ``link(candidates=...)``.
+        One list per A row, sorted by B index. A fixed row has just its
+        known partner. Ties and pooling can produce more than ``top_k`` entries.
 
     Notes
     -----
-    A true match can fall outside the selected rows. The lists can also
-    leave several A rows competing for too few distinct B partners.
+    The lists may exclude a true match or leave too few distinct B rows
+    to match every A row. Pass the same ``known_links`` and ``groups`` to
+    ``link`` when fitting the model.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import trigram_candidates
+    >>> trigram_candidates(["Bank", "School"], ["SCHOOL", "Bank", "BANK"], top_k=1)
+    [[1, 2], [0]]
     """
     from collections import Counter, defaultdict
     from heapq import nlargest

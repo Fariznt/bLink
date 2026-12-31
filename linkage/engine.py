@@ -1,5 +1,6 @@
-"""Sequential Gibbs sweeps over links followed by model parameter updates."""
+"""Bayesian record linkage for individual rows and groups of rows."""
 
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import math
@@ -7,6 +8,7 @@ import warnings
 
 import numpy as np
 from numba import njit
+from numpy.typing import ArrayLike
 
 from . import _bindings, _candidates
 
@@ -33,18 +35,25 @@ def _check_burn_in(burn_in, n_iter):
 
 @dataclass
 class LinkResult:
-    """Store link and parameter draws after each completed iteration.
+    """Matches and model parameters returned by ``link``, including burn-in.
+
+    Each draw gives one B index per A row. If rows 0 and 1 represent
+    the same company, ``links[0, -1, :2]`` gives both of its matches
+    in the last draw of the first chain.
 
     Attributes
     ----------
     links : ndarray of int, shape (n_chains, n_iter, n_a)
-        Zero-based B index assigned to each A row in each draw.
+        Zero-based B row indices, one per A row.
     theta : ndarray of float, shape (n_chains, n_iter, n_params)
-        Parameter values in the same order as the initial parameter vector.
+        Parameter values in the order supplied in ``theta0``. The last
+        dimension is empty for a model with no unknown parameters.
     burn_in : int
-        Default number of initial draws to skip per chain in both summaries.
+        Draws to skip at the start of each chain in ``best_links`` and
+        ``report`` unless you specify a different cutoff.
     tuning : int
-        Last sweep used for slice tuning across all chains, or zero if none.
+        Last iteration used to tune slice widths in any chain, counting
+        from one. Zero means no tuning took place.
     """
 
     links: np.ndarray
@@ -52,27 +61,32 @@ class LinkResult:
     burn_in: int = 0
     tuning: int = 0
 
-    def best_links(self, burn_in=None):
-        """Find each A row's most frequent partner across chains.
+    def best_links(self, burn_in: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Return each A row's most frequent B match and how often it occurred.
+
+        This summary treats each A row separately, even within a group.
+        Two rows can have the same best match. To see which B rows were
+        matched together, use a single draw such as ``result.links[0, -1]``.
 
         Parameters
         ----------
         burn_in : int, optional
-            Override the cutoff set by ``link`` for this summary only. An
-            earlier cutoff that includes tuning draws triggers a warning.
+            Skip this many draws per chain for this call. Defaults to
+            ``result.burn_in``. Leave at least one draw per chain.
 
         Returns
         -------
-        modes : ndarray of int, shape (n_a,)
-            Zero-based B indices. Ties favor the first partner observed in
-            chain order, then iteration order.
+        matches : ndarray of int, shape (n_a,)
+            Zero-based B indices. Ties go to the match seen first, reading
+            chains in order and draws in order within each chain.
         probabilities : ndarray of float, shape (n_a,)
-            Fraction of retained draws in which each row held its modal link.
+            Fraction of retained draws across all chains in which A row
+            ``a`` matched ``matches[a]``.
 
-        Notes
+        Warns
         -----
-        Modes are computed independently for each A row. Two modes can refer
-        to the same B row even though every individual draw is one-to-one.
+        UserWarning
+            If the cutoff includes draws used for tuning.
         """
         modes, probabilities, _ = self._summarize(burn_in)
         return modes, probabilities
@@ -112,25 +126,40 @@ class LinkResult:
             probabilities[a] = counts[winner] / len(column)
         return modes, probabilities, draws
 
-    def report(self, truth, values_a, values_b, burn_in=None):
-        """Print predicted and true partners for rows with evaluation labels.
+    def report(self, truth: ArrayLike, values_a: Sequence[object] | np.ndarray,
+               values_b: Sequence[object] | np.ndarray,
+               burn_in: int | None = None) -> tuple[int, float]:
+        """Print a row-by-row comparison and return the number correct and mean P(true).
+
+        For each evaluated A row, the report shows the match from
+        ``best_links()`` and the fractions of retained draws that chose
+        the predicted partner and the true partner.
 
         Parameters
         ----------
         truth : array_like of int, shape (n_a,)
-            True B indices. Use -1 for A rows to exclude from evaluation.
+            True zero-based B index for each A row. Use ``-1`` to exclude a
+            row, for example a link fixed during fitting. Include at least
+            one row to evaluate.
         values_a, values_b : sequence
-            Display values indexed by A row and B row, respectively.
+            Labels to print, such as names or record IDs, in A and B row
+            order. Supply one label per row in each file.
         burn_in : int, optional
-            Override the cutoff set by ``link`` for this report only. An
-            earlier cutoff that includes tuning draws triggers a warning.
+            Skip this many draws per chain for this report. Defaults to
+            ``result.burn_in``. Leave at least one draw per chain.
 
         Returns
         -------
         correct : int
-            Number of evaluated rows whose most frequent partner was correct.
+            Number of evaluated rows whose most frequent match was correct.
         mean_true : float
-            Mean fraction of retained draws assigned to the true partner.
+            Fraction of retained draws that chose the true partner,
+            averaged over the evaluated rows.
+
+        Warns
+        -----
+        UserWarning
+            If the cutoff includes draws used for tuning.
         """
         n_a = self.links.shape[2]
         truth = _row_vector(truth, n_a, "truth")
@@ -252,137 +281,134 @@ def _fixed_links(known_links, n_a, n_b):
     return known.astype(np.int64)
 
 
-def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
-         known_links=None, n_chains=1, seed=None, score_row=None, update_params=None,
-         within_group_swaps=False, candidates=None, burn_in=None, *, n_threads=1):
-    """Sample one-to-one assignments of A rows to B rows and model parameters.
+def link(loglik: Callable[..., float], log_prior: Callable[..., float],
+         data: tuple[np.ndarray, ...], n_a: int, n_b: int, theta0: ArrayLike, n_iter: int,
+         groups: ArrayLike | None = None, known_links: ArrayLike | None = None,
+         n_chains: int = 1, seed: int | None = None,
+         score_row: Callable[..., None] | None = None,
+         update_params: Callable[..., np.ndarray] | None = None,
+         within_group_swaps: bool = False, candidates: Sequence[ArrayLike] | np.ndarray | None = None,
+         burn_in: int | None = None, *, n_threads: int = 1) -> LinkResult:
+    """Return Gibbs samples of record links and model parameters.
 
-    Each chain starts with a random assignment of the unknown links. Each
-    iteration updates the links first, then the parameters.
+    Each draw matches every A row to a distinct B row. For one-to-many
+    linkage, represent a record with one A row per link and give those
+    rows the same label in ``groups``.
+
+    Use ``result.links`` and ``result.theta`` for the joint posterior draws.
+    Call ``result.best_links()`` for each A row's most frequent match and
+    the fraction of retained draws that chose it.
 
     Parameters
     ----------
     loglik : callable
-        ``loglik(a_rows, b_rows, theta, data)`` returns the log likelihood of
-        one group as a float. The integer arrays pair each ``a_rows[k]``
-        with ``b_rows[k]``. For an ungrouped record both arrays have length
-        one. Use the current parameter vector ``theta`` to score the group.
+        ``loglik(a_rows, b_rows, theta, data)`` returns the log likelihood
+        of one group. Each ``a_rows[k]`` is paired with ``b_rows[k]``. Both
+        arrays contain zero-based indices and have length one by default.
     log_prior : callable
         ``log_prior(theta)`` returns the joint log prior up to a constant.
-        Return negative infinity to reject a proposal before calling
-        ``loglik``.
+        Return ``-np.inf`` to reject a parameter proposal before scoring it.
     data : tuple of ndarray
-        Model inputs passed unchanged to the likelihood and optional callbacks.
-    n_a : int
-        Number of A rows, including copies. Must be positive.
-    n_b : int
-        Number of B rows. Must be at least ``n_a``.
+        Model inputs passed to ``loglik``, ``score_row`` and ``update_params``.
+        For example, pass ``(a, b)`` for two columns in file order.
+    n_a, n_b : int
+        Row counts in A and B, including copies. Must satisfy ``1 <= n_a <= n_b``.
     theta0 : array_like of float, shape (n_params,)
-        Initial parameter values for each chain. The log prior must be
-        finite at this point. Use an empty vector for a fixed model.
+        Starting parameter values for each chain. The values and their
+        log prior must be finite. Use ``[]`` for a fixed model.
     n_iter : int
-        Positive number of iterations to store per chain, including burn-in.
+        Number of draws to store per chain, including burn-in. Must be positive.
     groups : array_like of int, shape (n_a,), optional
-        Give copies of a record the same label to score their links jointly.
-        Labels may be nonconsecutive. By default each row forms its own group.
+        Score A rows with the same label jointly. With ``groups=[7, 7, 9]``,
+        record 7 has two B matches and record 9 has one. By default
+        each A row forms its own group.
     known_links : array_like of int, shape (n_a,), optional
-        Fixed zero-based B indices, with ``-1`` for unknown links. Fixed
-        indices must be unique. By default all links are unknown.
+        Set ``known_links[a] = b`` to fix A row ``a`` to B row ``b`` in every
+        draw. Use ``-1`` for unknown links. Fixed B indices must be unique.
+        By default all links are unknown.
     n_chains : int, default 1
-        Positive number of independent chains to sample.
+        Number of independent chains to run.
     seed : int, optional
-        Nonnegative seed for the sampler and NumPy random draws inside
-        Numba-compiled parameter updates. By default use fresh entropy.
+        Nonnegative seed for reproducible draws, including NumPy random
+        draws in ``update_params``. By default each call uses a fresh seed.
     score_row : callable, optional
         ``score_row(a_rows, b_rows, pos, candidates, theta, data, out)``
-        fills the float array ``out`` in place. For each candidate B index
-        ``candidates[k]``, write the full group log likelihood to ``out[k]``
-        with only ``b_rows[pos]`` replaced by that index. By default the
-        sampler calls ``loglik`` for each candidate. Serial scoring supplies
-        all candidates in one call. Threaded scoring may supply contiguous
-        subsets concurrently. Each score must be independent of the subset.
+        scores a batch of possible partners for ``a_rows[pos]``. Write
+        the full group log likelihood to ``out[k]`` for each replacement
+        of ``b_rows[pos]`` by ``candidates[k]``. Scores must be independent
+        of batch size and order. The default calls ``loglik`` for each choice.
     update_params : callable, optional
-        ``update_params(theta, links, groups, data)`` updates parameters in
-        place. Here ``links[a]`` is the current B partner and ``groups[a]``
-        is the group index, renumbered from zero. Return a boolean vector
-        matching ``theta`` with True for each updated parameter. The sampler
-        slice-samples all remaining parameters, or all parameters by default.
+        ``update_params(theta, links, groups, data)`` draws parameters in
+        place. Return a boolean vector the same length as ``theta`` with
+        ``True`` for each updated entry. The sampler uses univariate slice
+        sampling for the rest, or for all parameters if omitted. Here
+        ``links[a]`` is the current B match and ``groups[a]`` is the group
+        index, renumbered from zero.
     within_group_swaps : bool, default False
-        After the regular link sweep, use ``loglik`` to sample exchanges
-        between unknown rows of the same group. This can help when the
-        group has plausible partners assigned to the wrong rows. Groups
-        with fewer than two unknown links are unaffected.
+        Allow additional exchanges of partners between unfixed A rows
+        in the same group.
     candidates : sequence of integer sequences, optional
-        Allowed B indices for each A row. Include the known partner of each
-        fixed row. Duplicates are ignored. The lists must admit a complete
-        one-to-one assignment. Omit to allow all pairs. These are hard
-        constraints and can change the posterior.
+        Allowed B indices for each A row. Include each fixed partner.
+        The lists must allow every A row to match a distinct B row.
+        Omit to allow all pairs consistent with ``known_links``.
     burn_in : int, optional
-        Initial sweeps to skip by default in summaries. Defaults to
-        ``n_iter // 5``. Slice widths adapt for at most
-        ``min(burn_in, 400, n_iter // 5)`` sweeps. Zero disables tuning.
-        The returned arrays keep all ``n_iter`` draws.
+        Initial draws to skip per chain in summaries. Defaults to
+        ``n_iter // 5`` and must satisfy ``0 <= burn_in < n_iter``. Set to
+        zero to disable slice tuning. All draws remain available.
     n_threads : int, keyword-only, default 1
-        Total thread budget. Run independent chains first, queue excess
-        chains, and divide the budget equally among active chains, leaving
-        any remainder unused. Each chain can use its OpenMP threads to
-        score candidates for one row or groups for one slice proposal.
-        A split requires at least 32 candidates or 12 groups per worker,
-        respectively. The default runs all work sequentially.
+        Total threads available across chains. With a fixed seed, changing
+        the thread count preserves the sequence of draws.
 
     Returns
     -------
     result : LinkResult
-        Link and parameter draws for each chain, excluding initialization.
-        Call ``result.best_links()`` to summarize links after burn-in.
+        ``result.links[c, i, a]`` is the B index for A row ``a`` in draw
+        ``i`` of chain ``c``. ``result.theta[c, i]`` holds the corresponding
+        parameters in the order of ``theta0``.
 
     Raises
     ------
     TypeError
-        If any supplied callback lacks Numba compilation.
+        If a callback is missing Numba's ``@njit`` decorator.
     ValueError
-        If dimensions, fixed links or starting parameters are invalid, a
-        callback returns an invalid update mask, or a link update has no
-        finite candidate score.
+        If inputs are invalid, no feasible assignment exists, scores are
+        invalid or a custom update returns an invalid mask.
     RuntimeError
-        If OpenMP supplies fewer threads than requested for scoring,
-        or a compiled callback raises during sampling.
+        If a callback raises during sampling or the requested scoring
+        threads are unavailable.
 
     Notes
     -----
-    Callbacks must leave inputs unchanged except for the designated outputs
-    of ``score_row`` and ``update_params``. Use Numba's ``@njit`` to compile them.
-    Each chain runs in one call to the C sampler. Concurrent chains share
-    model data and callbacks. Scorers must be deterministic and safe to
-    call concurrently. Keep random draws in ``update_params``.
-    With a fixed seed, chain order and random streams are independent of
-    the thread count.
+    Decorate all callbacks with ``@njit``. Treat their inputs as read-only
+    except for ``out`` in ``score_row`` and ``theta`` in ``update_params``.
+    Scoring functions must be deterministic and safe to call concurrently.
+    Use finite log scores or ``-np.inf`` for impossible outcomes. Every link
+    update needs at least one finite score.
 
-    When the files have equal sizes, every B row is occupied. The sampler
-    uses ``loglik`` to choose between keeping and swapping two unknown links.
-    It skips ``score_row`` in this case. With fewer than two unknown links
-    the assignment is fixed.
+    When ``n_a == n_b``, all B rows are occupied. The sampler scores
+    exchanges with ``loglik`` and skips ``score_row``.
 
     Examples
     --------
-    Match two measurements using a fixed Gaussian error model.
+    A company reports 30 employees across two establishments. Repeat
+    the company total in two A rows and compare it with the sum of
+    the two proposed B counts under standard normal measurement error.
 
     >>> import numpy as np
     >>> from numba import njit
     >>> from linkage import link
     >>> @njit
     ... def loglik(a_rows, b_rows, theta, data):
-    ...     a, b = data
-    ...     return -0.5 * (a[a_rows[0]] - b[b_rows[0]]) ** 2
+    ...     totals, counts = data
+    ...     return -0.5 * (totals[a_rows[0]] - counts[b_rows].sum()) ** 2
     >>> @njit
     ... def log_prior(theta):
     ...     return 0.0
-    >>> data = (np.array([10., 20.]), np.array([20., 10., 30.]))
-    >>> result = link(loglik, log_prior, data, 2, 3, [], 100,
-    ...               known_links=[1, -1], seed=7)
-    >>> rows, probabilities = result.best_links(burn_in=20)
-    >>> rows.tolist()
-    [1, 0]
+    >>> data = (np.array([30., 30.]), np.array([20., 10., 50.]))
+    >>> result = link(loglik, log_prior, data, n_a=2, n_b=3, theta0=[],
+    ...               n_iter=100, groups=[7, 7], seed=7)
+    >>> sorted(result.links[0, -1].tolist())
+    [0, 1]
     """
     for name, count in (("n_a", n_a), ("n_b", n_b), ("n_iter", n_iter), ("n_chains", n_chains)):
         if not isinstance(count, (int, np.integer)) or count < 1:
@@ -434,19 +460,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         if update_params is not None:
             _seed_callback(stream.spawn(1)[0].generate_state(1)[0])
 
-        # Draw a random injection from the B pool left after the fixed links.
-        theta = theta0.copy()
-        links = fixed.copy()
-        free = np.ones(n_b, dtype=bool)
-        free[fixed[fixed >= 0]] = False
-        if allowed is None:
-            links[unknown] = rng.choice(np.flatnonzero(free), size=len(unknown), replace=False)
-        else:
-            _candidates.match(allowed, links, unknown, n_b, rng)
-        free[links] = False
-
         stats = timers[chain] if timers is not None else None
-        return sampler.run(links, free, theta, rng, samples[chain], parameters[chain], tune, stats, team)
+        return sampler.run(fixed, n_b, theta0, rng, samples[chain], parameters[chain], tune, stats, team)
 
     if workers == 1:
         tuning = max(map(run_chain, range(n_chains)))

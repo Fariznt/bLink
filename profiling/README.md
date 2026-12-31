@@ -113,7 +113,7 @@ Run `taskset -c 0-7 .venv/bin/python -m profiling.candidate_cutoff` with the sam
 
 ## Group scoring
 
-For each slice proposal that passes the prior check, the [sampler](../linkage/_sampler.c#L327) scores all groups at the same parameter values. The [binding](../linkage/_bindings.py#L159) reserves `max(1, min(threads_per_chain, group_count // 12))` workers per chain. Profiles report how many posterior evaluations split across threads (`parallel_densities`) and the team size (`group_workers`, one when no split ran). The JSON records the minimum as `min_groups_per_worker`.
+For each slice proposal that passes the prior check, the [sampler](../linkage/_sampler.c#L327) scores all groups at the same parameter values. The [binding](../linkage/_bindings.py#L161) reserves `max(1, min(threads_per_chain, group_count // 12))` workers per chain. Profiles report how many posterior evaluations split across threads (`parallel_densities`) and the team size (`group_workers`, one when no split ran). The JSON records the minimum as `min_groups_per_worker`.
 
 Run `taskset -c 0-7 .venv/bin/python -m profiling.group_cutoff` to measure parameter sweeps with all links fixed. The [diagnostic](group_cutoff.py) forces 1, 2, 4 and 8 workers, checks identical parameter draws and saves five warm timings per setting.
 
@@ -133,7 +133,7 @@ The [R adapter](check_algo_mult.R) reads the [ONS CSV](../examples/data/gov_orgs
 | Boundary | Package | R prototype |
 |---|---|---|
 | Outside the timer | Read CSV, prepare numeric arrays, import callbacks | Read CSV and similarity matrix, [prepare flags and group data](../research-prototype-files/checkAlgoMult.r#L183), load libraries and parse source |
-| Start | Enter [`link()`](../linkage/engine.py#L255) | Seed the RNG and start [initialization](../research-prototype-files/checkAlgoMult.r#L245), including sample allocation |
+| Start | Enter [`link()`](../linkage/engine.py#L284) | Seed the RNG and start [initialization](../research-prototype-files/checkAlgoMult.r#L245), including sample allocation |
 | Stop | Return all sampled assignments and parameters | Finish the [last outer sweep](../research-prototype-files/checkAlgoMult.r#L508) with the samples in memory |
 | After timing | Check links and calculate recovery | Same checks on completed sweeps, skipping the initial column |
 

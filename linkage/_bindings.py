@@ -9,7 +9,7 @@ import numpy as np
 from numba import config
 from numba.core.registry import CPUDispatcher
 
-from . import _callbacks
+from . import _callbacks, _candidates
 
 
 class Timers(ct.Structure):
@@ -102,7 +102,7 @@ class Sampler:
         self.unknown = np.ascontiguousarray(unknown, dtype=np.int64)
         self.rows, self.offsets = _pack(members)
         self.swap_rows, self.swap_offsets = _pack(swap_groups)
-        self.edges = None
+        self.allowed = allowed
         if allowed is not None:
             self.edges, self.edge_offsets = _pack(allowed)
             self.max_degree = max(map(len, allowed))
@@ -118,17 +118,17 @@ class Sampler:
         self.batch = _callbacks.batch(score_row, layout) if score_row is not None else None
         self.update = _callbacks.update(update_params, layout) if update_params is not None else None
 
-    def run(self, links, free, theta, rng, samples, parameters, tune, stats=None, workers=1):
-        """Run one chain in C and store its link and parameter draws in place.
+    def run(self, fixed, n_b, theta0, rng, samples, parameters, tune, stats=None, workers=1):
+        """Initialize one chain's private state and run the C sampler.
 
         Parameters
         ----------
-        links : ndarray of int, shape (n_a,)
-            Initial B partner for each A row. Updated after every link draw.
-        free : ndarray of bool, shape (n_b,)
-            True for each B row without a partner at initialization.
-        theta : ndarray of float, shape (n_params,)
-            Initial parameter values. Updated in place during sampling.
+        fixed : ndarray of int, shape (n_a,)
+            Known B partners, with -1 for unknown links.
+        n_b : int
+            Number of B rows.
+        theta0 : ndarray of float, shape (n_params,)
+            Initial parameter values shared by all chains.
         rng : numpy.random.Generator
             Random number generator for this chain.
         samples : ndarray of int, shape (n_iter, n_a)
@@ -147,9 +147,11 @@ class Sampler:
         int
             Number of initial sweeps used for tuning in this chain.
         """
+        links = fixed.copy()
+        theta = theta0.copy()
         partners = np.empty_like(links)
-        capacity = len(free) - len(links) + 1
-        if self.edges is not None:
+        capacity = int(n_b) - len(links) + 1
+        if self.allowed is not None:
             capacity = min(capacity, self.max_degree)
         candidates = np.empty(capacity, dtype=np.int64)
         scores = np.empty(len(candidates))
@@ -162,7 +164,7 @@ class Sampler:
         candidate_workers = max(1, min(workers, capacity // MIN_CANDIDATES_PER_WORKER))
         chain = _Chain(
             candidate_workers=candidate_workers, min_candidates_per_worker=MIN_CANDIDATES_PER_WORKER,
-            na=len(links), nb=len(free), niter=len(samples), p=len(theta),
+            na=len(links), nb=n_b, niter=len(samples), p=len(theta),
             ngroups=ngroups, group_workers=group_workers, nunknown=len(self.unknown),
             nswaps=len(self.swap_offsets) - 1,
             groups=self.groups.ctypes.data, rows=self.rows.ctypes.data,
@@ -172,7 +174,7 @@ class Sampler:
             links=links.ctypes.data, partners=partners.ctypes.data,
             candidates=candidates.ctypes.data, link_draws=samples.ctypes.data,
             theta=theta.ctypes.data, scores=scores.ctypes.data,
-            theta_draws=parameters.ctypes.data, available=free.ctypes.data,
+            theta_draws=parameters.ctypes.data,
             updated=updated.ctypes.data, rng=rng.bit_generator.ctypes.bit_generator,
             data=self.data.ctypes.data, loglik=self.loglik.address, prior=self.prior.address,
             batch=self.batch.address if self.batch else None,
@@ -186,9 +188,16 @@ class Sampler:
         if group_workers > 1 and len(theta):
             group_scores = np.empty(ngroups)
             chain.group_scores = group_scores.ctypes.data
-        if self.edges is not None:
-            owner = np.full(len(free), -1, dtype=np.int64)
-            owner[links] = np.arange(len(links))
+        # The two link sweeps use different representations of availability.
+        # Keep the arrays alive here while C borrows their pointers.
+        if self.allowed is None:
+            free = np.ones(n_b, dtype=bool)
+            free[fixed[fixed >= 0]] = False
+            links[self.unknown] = rng.choice(np.flatnonzero(free), len(self.unknown), replace=False)
+            free[links] = False
+            chain.available = free.ctypes.data
+        else:
+            owner = _candidates.match(self.allowed, links, self.unknown, n_b, rng)
             path = np.empty_like(self.unknown)
             seen = np.zeros(len(links), dtype=np.uint8)
             chain.edges = self.edges.ctypes.data

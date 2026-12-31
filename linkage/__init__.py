@@ -1,4 +1,4 @@
-"""Bayesian record linkage with a C sampler and user-defined Numba models."""
+"""Match records across two files and summarize uncertainty in each link."""
 
 from .engine import LinkResult, link
 

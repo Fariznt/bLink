@@ -1,6 +1,6 @@
 # Bayesian record linkage
 
-The [Python interface](linkage/engine.py) prepares each chain and returns NumPy arrays. A [C sampler](linkage/_sampler.c) runs the iterations and calls Numba-compiled model functions through function pointers. The sampler assigns every A row to a distinct B row. Give copies of a record the same group label to score all of its links together.
+[`link()`](linkage/engine.py) uses Gibbs sampling to estimate record links and model parameters. Each draw matches every A row to a distinct B row. For one-to-many linkage, supply one A row per link and give rows representing the same record a common group label. For example, `groups=[7, 7, 9]` lets you score company 7's two establishments together and company 9's single establishment separately.
 
 ## Getting started
 
@@ -69,7 +69,7 @@ The [profiling guide](profiling/README.md) describes how to time the examples an
 
 ## Restrict eligible pairs
 
-Pass `candidates=[[0, 2], [1, 2]]` to allow A0 to match B0 or B2 and A1 to match B1 or B2. Supply one list per A row, including known links. The engine checks for a feasible one-to-one assignment and only scores eligible pairs. The optional [trigram helper](linkage/preprocessing.py) generates such lists from strings using a pure Python inverted index. See the [interface](planning/interface.md#candidate-restriction) and [example](examples/gov_orgs_ons_restriction.py). A missing candidate gets zero probability, even if it is the true match.
+Pass `candidates=[[0, 2], [1, 2]]` to allow A0 to match B0 or B2 and A1 to match B1 or B2. Supply one list per A row, including known links. The engine checks that every A row can have a distinct partner and only scores eligible pairs. The [ONS example](examples/gov_orgs_ons_restriction.py) uses the [trigram helper](linkage/preprocessing.py) to build these lists from names. A missing candidate gets zero probability, even if it is the true match.
 
 ## A single numeric signal
 
@@ -101,7 +101,7 @@ print(rows, probability)
 
 Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an unknown link. Each chain starts from a random assignment of the unknown rows. Each iteration stores the links and parameters after both updates. `result.links` and `result.theta` have dimensions (chains, iterations, rows or parameters).
 
-`best_links` pools the retained samples from each chain. Its probabilities are the observed frequencies of the per-row modes. Two rows can have the same marginal mode even though every sampled assignment is one-to-one. Choose an individual sampled assignment when you need a joint draw.
+`best_links` pools the retained samples from each chain. Its probabilities are the observed frequencies of the per-row modes. Two A rows can have the same most frequent match even though no draw uses a B row twice. To see which partners were assigned together, inspect a single draw such as `result.links[0, -1]`.
 
 ## Burn-in and automatic slice tuning
 

@@ -68,7 +68,7 @@ def candidate_rows(candidates, fixed, n_b):
 
 
 def match(rows, links, unknown, n_b, rng):
-    """Give every unknown A row a distinct allowed B partner in place.
+    """Match the unknown A rows in place and return the inverse assignment.
 
     If all of a row's candidates are taken, search for a way to move
     earlier assignments to other allowed partners. Known links stay fixed.
@@ -85,6 +85,12 @@ def match(rows, links, unknown, n_b, rng):
         Number of rows in file B.
     rng : numpy.random.Generator
         Randomizes the order of A rows and their candidate lists.
+
+    Returns
+    -------
+    owner : ndarray of int, shape (n_b,)
+        For each eligible B row, the A row holding it or -1 if free.
+        Known partners were removed from every unknown row's candidates.
 
     Raises
     ------
@@ -117,3 +123,4 @@ def match(rows, links, unknown, n_b, rng):
             break
         else:
             raise ValueError("candidates and known links admit no complete one-to-one matching")
+    return owner
