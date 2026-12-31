@@ -116,8 +116,30 @@ Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an
 - **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
 - [Parameter step](linkage/_sampler.c#L428) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
 - [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
-- [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks.
+- [Distributions](#distributions-for-linkage-models) — Score field comparisons and parameter priors inside compiled callbacks.
 
 The beta density helper automatically reuses its last log normalizer per thread when the shape parameters match. The sampler maintains a free array for unrestricted unequal files. Candidate order can change, including between repeated updates of a row.
 
 The engine expects callbacks to leave their inputs unchanged except for `score_row`'s output and `update_params`'s parameter vector. Return `-np.inf` from `log_prior` to exclude invalid parameter values before scoring. Leave at least one feasible candidate for every link update. Keep model arrays consistent with the declared row counts because compiled code can omit bounds checks.
+
+## Distributions for linkage models
+
+Import these functions from [`linkage.distributions`](linkage/distributions.py). Each returns one natural log score, including the normalizing constant. Pass one-dimensional NumPy arrays for probability vectors, counts and Dirichlet concentrations.
+
+| Model input | Function | Interpretation |
+|---|---|---|
+| Exact agreement | `bernoulli_logpmf(event, p)` | Boolean event with agreement probability `p` |
+| Agreement level | `categorical_logpmf(k, probs)` | Zero-based index into the probabilities for levels such as different, similar and exact |
+| Number of agreements | `binomial_logpmf(k, n, p)` | `k` successes in `n` independent trials sharing `p` |
+| Counts by level | `multinomial_logpmf(counts, probs)` | Histogram of independent comparisons with a common probability vector and fixed total `sum(counts)` |
+| Number of discrepancies | `poisson_logpmf(k, rate)` | Count with expected value `rate` |
+| Continuous similarity | `beta_logpdf(x, alpha, beta)` | Beta density, including its limiting value at 0 and 1 |
+| Similarity with exact endpoints | `zero_one_inflated_beta_logpdf(x, alpha, beta, p_zero, p_one)` | Probability masses at 0 and 1, with the remaining weight on a beta density |
+| Measurement difference or log ratio | `normal_logpdf(x, mean, sd)` | Normal error with standard deviation `sd` |
+| Prior on level probabilities | `dirichlet_logpdf(x, alpha)` | Positive probabilities summing to one, with one concentration per level |
+| Prior on precision | `gamma_logpdf(x, shape, rate)` | Mean `shape / rate` |
+| Prior on variance | `inverse_gamma_logpdf(x, shape, scale)` | The reciprocal has a gamma distribution with rate `scale` |
+
+For example, `categorical_logpmf(2, probs)` scores an exact match when the levels are ordered as different, similar and exact. A zero probability gives `-inf`, which excludes that candidate. When learning a vector of `K` probabilities with the default slice sampler, store `K - 1` in `theta` and compute the last as one minus their sum. Reject proposals outside the simplex in `log_prior`.
+
+For raw similarity scores with many exact zeros or ones, the endpoint mixture lets you model their frequencies directly. An ordinary beta density can be infinite at these endpoints, and the sampler rejects infinite positive scores. The [ONS example](examples/gov_orgs_ons_model.py) keeps its original clipped beta model.
