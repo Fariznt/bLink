@@ -34,7 +34,7 @@ The engine profiles are cumulative, so each includes all changes from the previo
 | [Free B array](results/S7-2-pool/20261229T133122.643198Z/) | Maintain an array of free B rows between updates instead of scanning all B rows each time. | `fe644cf + changes` |
 | [Candidate lists](results/S7-3-candidates/20261229T133222.078009Z/) | Check each A row’s allowed B partners with Python sets and sample only from its list when supplied. | `fe644cf + changes` |
 | [Posterior reuse](results/S7-4-reuse/20261229T133327.933217Z/) | Reuse the accepted log posterior when updating the next parameter in the same sweep. | `fe644cf + changes` |
-| [Adaptive widths](results/S7-5-adaptive/20261229T185918.600000Z/) | Adjust each parameter’s initial slice width using its expansion and shrinkage counts during burn-in. | `fe644cf + changes` |
+| [Adaptive widths](results/S7-5-adaptive/20261229T185918.600000Z/) | Adjust each parameter’s initial slice width using its expansion and shrinkage counts during burn-in. | `1b1eafb` |
 | [Parallel chains](results/S9-1-chains/) | Run independent chains concurrently, one thread per chain. | `aeae246` |
 | [Parallel candidates](results/S9-2-candidates/) | Split eligible partners across threads with at least 32 candidates per worker. | `fb773a2` |
 | [Parallel groups](results/S9-3-groups/) | Score groups together for each slice proposal, with at least 12 groups per worker. | `fb773a2 + changes` |
