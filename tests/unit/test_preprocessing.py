@@ -31,3 +31,16 @@ class PreprocessingTest(unittest.TestCase):
         self.assertEqual(trigram_candidates([""], b, 1), [list(range(5))])
         with self.assertRaises(ValueError):
             trigram_candidates(a, b, 0)
+
+    def test_trigram_ranking_and_cutoff(self):
+        # "abc" and "cde" each share just one trigram but beat the long
+        # string with two hits after normalization. Both tie for second.
+        names = ["abcd0123456789", "abc", "cde", "ABCDE", "xyz"]
+        self.assertEqual(trigram_candidates(["abcde"], names, 2), [[1, 2, 3]])
+        # A positive hit and a tie at zero must include all eligible rows.
+        self.assertEqual(trigram_candidates(["xyz", ""], names, 2, known_links=[-1, 3]),
+                         [[0, 1, 2, 4], [3]])
+
+    def test_empty_files_preserve_pairwise_shape(self):
+        for a, b in (([], ["name"]), (["name"], []), ([], [])):
+            self.assertEqual(token_set_similarity(a, b).shape, (len(a), len(b)))

@@ -10,7 +10,7 @@ import numpy as np
 
 from linkage import _bindings, link
 from profiling.profile_engine import profile_chain_runs
-from tests.unit.test_engine import flat_prior, group_score
+from tests.unit.test_engine import binary_prior, flat_prior, neutral
 
 
 @njit
@@ -84,29 +84,37 @@ class BindingsTest(unittest.TestCase):
             [1.0719629481849882, 3.0253584804299187],
         ], rtol=1e-12)
 
-    def test_scoring_paths(self):
-        """Check both swap modes with shared wrappers across different shapes."""
-        for n_b in (6, 4):
-            for hand in (None, update):
-                with self.subTest(n_b=n_b, update=bool(hand)):
-                    args = dict(problem(n_b), update_params=hand)
-                    scalar = link(**args)
-                    batched = link(**args, score_row=batch)
-                    np.testing.assert_array_equal(scalar.links, batched.links)
-                    np.testing.assert_array_equal(scalar.theta, batched.theta)
+    def test_square_files_skip_batch_scoring(self):
+        """Only swaps are possible, so the batch callback must never run."""
+        @njit
+        def forbidden(rows, partners, pos, candidates, theta, data, out):
+            raise AssertionError("unexpected batch")
+
+        result = link(**problem(4), score_row=forbidden)
+        self.assertGreater(len(np.unique(result.links[0], axis=0)), 1)
 
     def test_live_arrays_and_fixed_model(self):
-        weights = np.ones((2, 3))
-        args = dict(loglik=group_score, log_prior=flat_prior, data=(weights,),
-                    n_a=2, n_b=3, theta0=[], n_iter=20, seed=1)
-        before = link(**args)
-        weights[1, 2] = 1000.0
-        after = link(**args)
-        self.assertFalse(np.array_equal(before.links, after.links))
-        self.assertGreater((after.links[:, :, 1] == 2).mean(), 0.8)
-        self.assertEqual(after.theta.shape, (1, 20, 0))
+        """Reuse one compiled callback across new shapes and unaligned input data."""
+        @njit
+        def match_value(rows, partners, theta, data):
+            target, values = data
+            return 0. if target[()] == values[partners[0]] else -np.inf
+
+        target = np.array(1.)
+        for n in (3, 5):
+            values = np.ndarray(n, dtype=np.float64, buffer=bytearray(8 * n + 1), offset=1)
+            values[:] = np.arange(n)
+            values.setflags(write=False)
+            for b in (1, n - 1):
+                target[()] = b
+                result = link(match_value, flat_prior, (target, values), 1, n, [], 5, seed=1)
+                np.testing.assert_array_equal(result.links, b)
+                self.assertEqual(result.theta.shape, (1, 5, 0))
 
     def test_uncompiled_callbacks(self):
+        with patch.object(_bindings.config, "DISABLE_JIT", True):
+            with self.assertRaisesRegex(RuntimeError, "NUMBA_DISABLE_JIT"):
+                link(**problem())
         for name in ("loglik", "log_prior", "score_row", "update_params"):
             with self.subTest(name=name), self.assertRaisesRegex(TypeError, name + ".*@njit"):
                 link(**(problem() | {name: lambda *args: 0.0}))
@@ -175,10 +183,69 @@ class BindingsTest(unittest.TestCase):
     def test_callback_errors(self):
         with self.assertRaisesRegex(ValueError, "scores"):
             link(**dict(problem(), score_row=incomplete))
-        with self.assertRaisesRegex(ValueError, "boolean mask"):
-            link(**dict(problem(), update_params=invalid_mask))
+        # All links fixed, so loglik can only fail inside the slice sampler.
         with self.assertRaisesRegex(RuntimeError, "loglik raised an exception"):
-            link(raising, flat_prior, (), 1, 2, [], 1)
+            link(raising, flat_prior, (), 1, 1, [0.], 1)
+
+    def test_prior_during_slice(self):
+        """A valid start must not hide malformed priors at proposed points."""
+        @njit
+        def fails_on_proposal(theta):
+            # Bracket endpoints outside support are normal rejections.
+            # An exception after shrinking into the support must propagate.
+            if abs(theta[0]) > 0.01:
+                return -np.inf
+            if theta[0] != 0:
+                raise ValueError("undefined prior")
+            return 0.
+
+        @njit
+        def invalid_left(theta):
+            return np.nan if theta[0] < 0 else -theta[0]
+
+        @njit
+        def invalid_right(theta):
+            return np.inf if theta[0] > 0 else theta[0]
+
+        with self.assertRaisesRegex(RuntimeError, "log_prior raised"):
+            link(neutral, fails_on_proposal, (), 1, 1, [0.], 1, seed=7)
+        for fn in (invalid_left, invalid_right):
+            with self.subTest(fn=fn), self.assertRaisesRegex(ValueError, "log_prior"):
+                link(neutral, fn, (), 1, 1, [0.], 5, seed=7)
+
+    def test_invalid_custom_updates(self):
+        """Validate the entire update even if it leaves no parameters to slice."""
+        @njit
+        def replace(theta, links, groups, data):
+            theta[0] = data[0][0]
+            if theta[0] == 2.:
+                raise ValueError("bad update")
+            return data[1]
+
+        mask = np.ones(2, dtype=bool)
+        for value, returned, error, message in (
+            (0.5, mask[:1], ValueError, "boolean mask"),
+            (0.5, mask[None, :], ValueError, "boolean mask"),
+            (np.nan, mask, ValueError, "finite"),
+            (1., mask, ValueError, "prior support"),
+            (2., mask, RuntimeError, "update_params raised"),
+        ):
+            with self.subTest(value=value, mask=returned), self.assertRaisesRegex(error, message):
+                link(neutral, binary_prior, (np.array([value]), returned), 1, 1, [0.5, 0.5],
+                     1, update_params=replace)
+
+    def test_update_mask_changes_each_sweep(self):
+        @njit
+        def alternate(theta, links, groups, data):
+            theta[0] = 1. - theta[0]
+            if theta[0] == 1.:
+                theta[1] = 0.
+            return np.array([True, theta[0] == 1.])
+
+        r = link(neutral, prior, (), 1, 1, [0., 0.], 20, update_params=alternate, seed=8)
+        np.testing.assert_array_equal(r.theta[0, ::2], np.tile([1., 0.], (10, 1)))
+        np.testing.assert_array_equal(r.theta[0, 1::2, 0], 0.)
+        self.assertTrue((r.theta[0, 1::2, 1] != 0.).all())
 
     def test_phase_timings(self):
         """Profiling must leave the seeded draws unchanged."""

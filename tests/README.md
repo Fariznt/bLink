@@ -18,16 +18,16 @@ Run these commands from the repository root after [installing the package](../RE
 
 ## Unit tests
 
-- [Engine](unit/test_engine.py) checks the link probabilities against small problems with known answers, including both swap methods. It also checks the parameter sampler, input validation and seeded chains.
-- [C sampler bindings](unit/test_bindings.py) check four seeded sweeps against saved Python draws, compare scalar and batched scoring, exercise concurrent calls and queued chains with random updates and verify that phase timers leave the draws unchanged. They also check that invalid callbacks fail clearly.
+- [Engine](unit/test_engine.py) checks exact matching probabilities, both swap methods, slice tuning and summaries. A Gaussian example checks the odds of each link and the conditional distribution of its parameter in the same sweep. This catches a one-sweep delay even if both marginal distributions are correct.
+- [C sampler bindings](unit/test_bindings.py) compare four seeded sweeps with saved Python draws and check concurrent calls, queued chains, phase timers, scalar and unaligned inputs, changing update masks and errors inside compiled callbacks.
 - [Candidate threading](unit/test_parallel_candidates.py) checks uneven batches, equal thread allocation, scalar and batched draws, restrictions, callbacks that fail in a worker, and rejection of undersized OpenMP teams.
 - [Group threading](unit/test_parallel_groups.py) checks exact seeded draws, prior screening, the group cutoff, known links, swaps, cycles, custom updates, callback failures and OpenMP limits.
 - [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
-- [Profiling workloads](unit/test_workloads.py) check thread and chain counts, both synthetic datasets and the callback choices in the ONS examples.
-- [Restricted matching](unit/test_candidates.py) checks eligibility and assignments that require a three-way rotation.
-- [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores.
-- [Distributions](unit/test_distributions.py) checks log densities and probability masses.
-- [Model](unit/test_model.py) checks the likelihood against a hand calculation and compares scalar, batched and cached scoring with and without custom updates. It checks that changes to siblings, parameters and candidate lists produce the same cached and uncached scores.
+- [Profiling workloads](unit/test_workloads.py) check thread and chain counts, synthetic datasets, callback choices in all nine single-chain ONS examples and the rejection of invalid draws even during burn-in.
+- [Restricted matching](unit/test_candidates.py) compares all 343 combinations of nonempty candidate lists for two three-row files with the six possible permutations. It also checks assignments that require a three-way rotation and errors during swaps and cycles.
+- [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores, trigram ranking by normalized similarity, ties and reserved partners.
+- [Distributions](unit/test_distributions.py) checks reference values, normalization, invalid parameters, endpoint masses and impossible outcomes in a compiled model.
+- [Model](unit/test_model.py) checks the likelihood against a hand calculation, compares both batch scorers with scalar scores and checks seeded draws. A fixed assignment isolates the conjugate updates so the tests can distinguish counts per name from counts per company.
 
 ## Example integration tests
 

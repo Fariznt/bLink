@@ -9,13 +9,14 @@ from unittest.mock import patch
 
 import numpy as np
 
+from examples import gov_orgs_ons, gov_orgs_ons_score_row, gov_orgs_ons_update_params
 from examples import gov_orgs_ons_all, gov_orgs_ons_restriction, gov_orgs_ons_sr_up
 from examples import gov_orgs_ons_cached, gov_orgs_ons_cached_updates, gov_orgs_ons_cached_all
 from examples import gov_orgs_ons_model as model
-from linkage.preprocessing import trigram_candidates
+from linkage import LinkResult
 from profiling.benchmark import arguments
-from profiling.run_link import inputs
-from profiling.workloads import CACHED_ALL, LARGE, R_WORKLOAD, SYNTHETIC, WORKLOADS, prepare
+from profiling.run_link import grade, inputs
+from profiling.workloads import CACHED_ALL, LARGE, R_WORKLOAD, SYNTHETIC, prepare
 
 
 class WorkloadTest(unittest.TestCase):
@@ -64,9 +65,12 @@ class WorkloadTest(unittest.TestCase):
                 self.assertEqual(len(np.unique(truth)), kwargs["n_a"])
 
     def test_ons_variants(self):
-        """Match each example's scorer, update callback and restriction to its benchmark."""
+        """Compare the example and worker arguments after loading the benchmark archive."""
         cases = [
-            (gov_orgs_ons_sr_up, "ons-batch-scoring-custom-updates", model.score_row, True, None),
+            (gov_orgs_ons, "ons-default", None, False, None),
+            (gov_orgs_ons_score_row, "ons-batch-scoring", model.score_row, False, None),
+            (gov_orgs_ons_update_params, "ons-custom-updates", None, True, None),
+            (gov_orgs_ons_sr_up, R_WORKLOAD, model.score_row, True, None),
             (gov_orgs_ons_restriction, "ons-candidate-restriction", None, False, 10),
             (gov_orgs_ons_all, "ons-batch-scoring-custom-updates-candidate-restriction",
              model.score_row, True, 10),
@@ -76,22 +80,40 @@ class WorkloadTest(unittest.TestCase):
             (gov_orgs_ons_cached_all, "ons-cached-batch-scoring-custom-updates-candidate-restriction",
              model.score_row_cached, True, 10),
         ]
-        self.assertEqual(R_WORKLOAD, cases[0][1])
-        a = ["River Bank"]
-        b = [f"River Branch {i}" for i in range(10)] + ["Hospital"]
-        data = ((), np.array([0]), np.array([-1]), np.array([0]), a, b)
+        # Ten eligible names share "river". The exact match at 10 is
+        # reserved and the unrelated name at 11 must miss the cutoff.
+        a = ["River Bank", "River Bank"]
+        b = [f"River Branch {i}" for i in range(10)] + ["River Bank", "Hospital"]
+        data = ((), np.array([0, 1]), np.array([-1, 10]), np.array([0, -1]), a, b)
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        directory = Path(temp.name)
         for example, name, scorer, updates, top_k in cases:
             with self.subTest(workload=name):
-                workload = WORKLOADS[name]
-                self.assertEqual(workload.score_row, scorer is not None)
-                self.assertEqual(workload.cached_score_row, scorer is model.score_row_cached)
-                self.assertEqual((workload.update_params, workload.top_k), (updates, top_k))
+                config = prepare(name, directory, "package", iterations=11)
+                config["threads"] = 1
+                worker, _ = inputs(config, directory / config["arrays"])
+                self.assertEqual(config["top_k"], top_k)
                 with patch.object(model, "load_data", return_value=data), patch.object(example, "link") as call:
                     example.run(n_iter=11)
                 options = call.call_args.kwargs
-                self.assertIs(options.get("score_row"), scorer)
-                self.assertIs(options.get("update_params"), model.update_params if updates else None)
-                expected = trigram_candidates(a, b, top_k) if top_k else None
+                for kwargs in (worker, options):
+                    self.assertIs(kwargs.get("score_row"), scorer)
+                    self.assertIs(kwargs.get("update_params"), model.update_params if updates else None)
+                    self.assertEqual(kwargs["burn_in"], 5)
+                expected = [list(range(10)), [10]] if top_k else None
                 self.assertEqual(options.get("candidates"), expected)
-                self.assertEqual(options["burn_in"], 5)
                 call.return_value.report.assert_called_once_with(data[3], a, b)
+
+    def test_benchmark_rejects_invalid_draws_before_burn_in(self):
+        """Grade only held-out rows, but validate every stored draw."""
+        options = dict(n_a=2, n_b=4, n_chains=1, n_iter=3, known_links=np.array([0, -1]),
+                       candidates=[[0], [1, 2]])
+        truth = np.array([-1, 2])
+        result = LinkResult(np.array([[[0, 1], [0, 2], [0, 2]]]), np.zeros((1, 3, 1)), burn_in=1)
+        scores = grade(result, options, truth)
+        self.assertEqual((scores["correct"], scores["evaluated"], scores["mean_p_true"]), (1, 1, 1.))
+        for draw, error in (([0, 0], "one-to-one"), ([1, 2], "Fixed"), ([0, 3], "candidate")):
+            result.links[0, 0] = draw
+            with self.subTest(draw=draw), self.assertRaisesRegex(ValueError, error):
+                grade(result, options, truth)

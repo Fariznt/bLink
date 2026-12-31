@@ -1,5 +1,6 @@
 """Restricted initialization, link moves and sparse callback inputs."""
 
+from itertools import combinations, permutations, product
 import unittest
 
 import numpy as np
@@ -7,7 +8,7 @@ from numba import njit
 
 from linkage import link
 from linkage._candidates import candidate_rows
-from tests.unit.test_engine import flat_prior, group_score
+from tests.unit.test_engine import flat_prior, group_score, neutral
 
 
 @njit
@@ -68,12 +69,43 @@ class CandidateTest(unittest.TestCase):
             self.assertTrue((np.diff(np.sort(draws), axis=-1) > 0).all())
             self.assertTrue((draws[:, :, 3] == 0).all())
 
-    def test_non_greedy_initialization(self):
-        """Recover the only valid starting assignment across random row orders."""
-        rows = [[0, 1], [1, 2], [0]]
-        r = link(group_score, flat_prior, (np.ones((3, 4)),), 3, 4, [], 5, seed=5,
-                 candidates=rows, n_chains=20)
-        self.assertTrue((r.links == [1, 2, 0]).all())
+    def test_all_three_row_candidate_graphs(self):
+        """Compare all 343 nonempty-list combinations to brute-force feasibility."""
+        choices = [s for k in (1, 2, 3) for s in combinations(range(3), k)]
+        for rows in product(choices, repeat=3):
+            valid = {p for p in permutations(range(3)) if all(b in row for b, row in zip(p, rows))}
+            with self.subTest(rows=rows):
+                if valid:
+                    result = link(neutral, flat_prior, (), 3, 3, [], 3, seed=5, candidates=rows)
+                    for draw in result.links[0]:
+                        self.assertIn(tuple(draw), valid)
+                else:
+                    with self.assertRaisesRegex(ValueError, "no complete"):
+                        link(neutral, flat_prior, (), 3, 3, [], 3, seed=5, candidates=rows)
+
+    def test_one_unknown_with_restrictions(self):
+        """Reserving all other links leaves one row to score and no cycle to propose."""
+        result = link(neutral, flat_prior, (), 2, 4, [], 100, known_links=[1, -1],
+                      candidates=[[1], [1, 2, 3]], seed=2)
+        self.assertEqual(set(map(tuple, result.links[0])), {(1, 2), (1, 3)})
+
+    def test_swap_and_cycle_callback_failures(self):
+        """Both the current and proposed assignment must be scored for both groups."""
+        @njit
+        def fail_on_pair(rows, partners, theta, data):
+            pair, = data
+            if rows[0] == pair[0] and partners[0] == pair[1]:
+                raise ValueError("failed to score pair")
+            return 0.
+
+        # Without restrictions the first move is a swap. With these lists
+        # the first move is a closed cycle regardless of the starting state.
+        for candidates in (None, [[0, 1], [0, 1]]):
+            for pair in product(range(2), repeat=2):
+                with self.subTest(edges=candidates, pair=pair), self.assertRaisesRegex(
+                        RuntimeError, "loglik raised"):
+                    link(fail_on_pair, flat_prior, (np.array(pair),), 2, 2, [], 1,
+                         candidates=candidates, seed=11)
 
     def test_unequal_with_free_alternatives(self):
         """Check that duplicate B indices do not change sampling probabilities."""

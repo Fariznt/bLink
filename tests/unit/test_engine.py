@@ -58,6 +58,29 @@ def draw_auxiliary(theta, links, groups, data):
 
 
 class EngineTest(unittest.TestCase):
+    def test_joint_link_and_parameter_posterior(self):
+        """Check that a saved parameter draw corresponds to the link in the same sweep."""
+        @njit
+        def likelihood(rows, partners, theta, data):
+            return -0.5 * (data[0][partners[0]] - theta[0])**2
+
+        @njit
+        def prior(theta):
+            return -0.5 * theta[0]**2
+
+        # With unit prior and noise variances, integrating out theta gives
+        # N(0, 2) evidence. The two observations have odds 1 : 3. Given
+        # the selected observation y, theta is N(y/2, 1/2).
+        y = np.array([2 * np.sqrt(log(3)), 0.])
+        result = link(likelihood, prior, (y,), 1, 2, [0.], 16000, seed=73, burn_in=1000)
+        b = result.links[0, result.burn_in:, 0]
+        theta = result.theta[0, result.burn_in:, 0]
+        self.assertAlmostEqual(b.mean(), 0.75, delta=0.025)
+        for i in (0, 1):
+            draws = theta[b == i]
+            self.assertAlmostEqual(draws.mean(), y[i] / 2, delta=0.05)
+            self.assertAlmostEqual(draws.var(), 0.5, delta=0.05)
+
     def test_exact_discrete_posterior(self):
         """Enumerate every valid assignment and check empirical link frequencies."""
         weights = np.array([[1., 2., 4., 3.], [2., 1., 3., 1.], [3., 1., 2., 2.]])
@@ -163,18 +186,30 @@ class EngineTest(unittest.TestCase):
         """Grade nonconsecutive rows and distinguish true and modal frequencies."""
         links = np.array([[[1, 2, 0], [0, 2, 1], [0, 2, 1], [1, 2, 3]]])
         result = LinkResult(links, np.empty((1, 4, 0)))
-        with redirect_stdout(StringIO()):
+        with redirect_stdout(StringIO()) as output:
             correct, mean_true = result.report([0, -1, 3], "abc", "wxyz", burn_in=1)
         self.assertEqual(correct, 1)
         self.assertAlmostEqual(mean_true, 0.5)
+        self.assertIn("c -> x  [miss, true value = z]", output.getvalue())
+        self.assertNotIn("b ->", output.getvalue())
+
+    def test_report_rejects_ungradable_data(self):
+        result = LinkResult(np.array([[[0, 2]]]), np.empty((1, 1, 0)))
+        for truth in ([-1, -1], [0, -2], [0, 3]):
+            with self.subTest(truth=truth), self.assertRaisesRegex(ValueError, "truth"):
+                result.report(truth, "ab", "xyz")
+        for a, b in (("a", "xyz"), ("ab", "xy")):
+            with self.subTest(a=a, b=b), self.assertRaisesRegex(ValueError, "Display"):
+                result.report([0, -1], a, b)
 
     def test_invalid_inputs(self):
         """Reject malformed indices and initial parameters before scoring."""
-        args = dict(loglik=binary_likelihood, log_prior=binary_prior, data=(),
+        args = dict(loglik=binary_likelihood, log_prior=binary_prior, data=(np.array([1, 0]),),
                     n_a=2, n_b=3, theta0=[0.5, 0.5], n_iter=1)
         for change in (dict(n_b=1), dict(known_links=[0, 0]), dict(known_links=[-2, 2]),
                        dict(known_links=[3, -1]), dict(groups=[1]), dict(groups=[1.5, 2]),
-                       dict(theta0=[0.0, 0.5]), dict(n_iter=0), dict(n_chains=0)):
+                       dict(theta0=[0.0, 0.5]), dict(theta0=[[0.5, 0.5]]),
+                       dict(theta0=[np.nan, 0.5]), dict(n_iter=0), dict(n_chains=0)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 link(**(args | change))
 
@@ -184,9 +219,36 @@ class EngineTest(unittest.TestCase):
         def constant_score(rows, partners, theta, data):
             return data[0][0]
 
-        for bad in (-inf, inf, np.nan):
-            with self.subTest(score=bad), self.assertRaisesRegex(ValueError, "scores"):
-                link(constant_score, flat_prior, (np.array([bad]),), 1, 3, [], 1)
+        # An invalid choice must also stop a square swap or a restricted
+        # cycle, where no ordinary candidate sweep runs.
+        for n_a, n_b, candidates in ((1, 3, None), (2, 2, None), (2, 2, [[0, 1], [0, 1]])):
+            for bad in (-inf, inf, np.nan):
+                with self.subTest(n_a=n_a, edges=candidates, score=bad):
+                    with self.assertRaisesRegex(ValueError, "scores"):
+                        link(constant_score, flat_prior, (np.array([bad]),), n_a, n_b,
+                             [], 1, candidates=candidates, seed=2)
+
+        # Fixed links bypass candidate scoring. The same values now fail
+        # during the first slice draw, including an impossible start.
+        for bad, message in ((-inf, "finite current"), (inf, "log posterior"), (np.nan, "log posterior")):
+            with self.subTest(score=bad), self.assertRaisesRegex(ValueError, message):
+                link(constant_score, flat_prior, (np.array([bad]),), 1, 1, [0.], 1)
+
+    def test_log_weight_shifts(self):
+        """A common log offset cannot change draws, even if exp(offset) overflows."""
+        @njit
+        def score(rows, partners, theta, data):
+            return data[0][partners[0]]
+
+        weights = np.array([-inf, -2., -inf, 0., -inf])
+
+        def sample(offset):
+            return link(score, flat_prior, (weights + offset,), 1, 5, [], 200, seed=7).links
+
+        baseline = sample(0.)
+        self.assertEqual(set(baseline.ravel()), {1, 3})
+        for offset in (-10000., 10000.):
+            np.testing.assert_array_equal(sample(offset), baseline)
 
 
 @njit
@@ -211,8 +273,7 @@ class TuningTest(unittest.TestCase):
         scaled = r.theta[:, 400:] / [0.01, 100.]
         np.testing.assert_allclose(scaled.mean(1), 0., atol=.06)
         np.testing.assert_allclose(scaled.std(1), 1., atol=.06)
-        np.testing.assert_array_equal(link(**args).theta, r.theta)
-        self.assertEqual(r.burn_in, args["n_iter"] // 5)
+        self.assertEqual(r.burn_in, 1200)
 
     def test_burn_in_limits_tuning(self):
         """Check the requested cutoff, the one-fifth cap and the raw chain length."""

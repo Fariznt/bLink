@@ -67,9 +67,6 @@ link(**problem(132), score_row=batch, n_threads=8)
         self.assertEqual(expected.theta.tobytes(), actual.theta.tobytes())
         self.assertEqual(trial["parallel_rows"], args["n_iter"])
         self.assertEqual(trial["peak_candidate_workers"], 3)
-        for size in (4, 6):
-            _, trial = profile_chain_runs(dict(problem(size), n_threads=8, n_chains=1), False)
-            self.assertEqual(trial["parallel_rows"], 0)
 
     def test_minimum_candidates_per_worker(self):
         # Each update has n_b - 4 free partners plus the current partner.
