@@ -52,7 +52,7 @@ double *beta_cache(void) {
 
 typedef struct {
     double links, parameters, prefix;
-    Index prefix_length, parallel_rows, peak_workers;
+    Index prefix_length, parallel_rows, peak_workers, parallel_densities, group_workers;
 } Timers;
 
 typedef struct {
@@ -80,8 +80,13 @@ typedef struct {
     Timers *timers;
     Index *scratch;
     Index min_candidates_per_worker;
-    int workers;
+    int candidate_workers, group_workers;
+    double *group_scores;
 } Chain;
+
+int chain_size(void) {
+    return (int)sizeof(Chain);
+}
 
 static double uniform(Chain *c) {
     return c->rng->next_double(c->rng->state);
@@ -153,9 +158,9 @@ static Error score_candidates(Chain *c, Index start, Index n, Index pos, Index c
     Index *partners = c->partners + start;
     int failed = 0;
     /* Eligibility can change after every draw. Size the team for this row. */
-    if (c->workers > 1 && count >= 2 * c->min_candidates_per_worker) {
+    if (c->candidate_workers > 1 && count >= 2 * c->min_candidates_per_worker) {
         Index limit = count / c->min_candidates_per_worker;
-        int requested = limit < c->workers ? (int)limit : c->workers;
+        int requested = limit < c->candidate_workers ? (int)limit : c->candidate_workers;
         int actual = 0;
         #pragma omp parallel num_threads(requested) reduction(|:failed)
         {
@@ -317,13 +322,43 @@ static Error prior(Chain *c, double *out) {
     return NULL;
 }
 
+/* All groups use the same proposal and the partners gathered before slicing.
+   Only the error flag can be reduced in arbitrary order. */
+static Error score_groups(Chain *c, double *out) {
+    int actual = 0, failed = 0;
+    #pragma omp parallel num_threads(c->group_workers) reduction(|:failed)
+    {
+        int team = omp_get_num_threads();
+        if (omp_get_thread_num() == 0) actual = team;
+        if (team == c->group_workers) {
+            #pragma omp for schedule(static) nowait
+            for (Index g = 0; g < c->ngroups; ++g)
+                failed |= likelihood(c, g, &c->group_scores[g]) != NULL;
+        }
+    }
+    if (actual != c->group_workers)
+        return "OpenMP could not supply the requested group threads. Check OMP_THREAD_LIMIT and OMP_DYNAMIC.";
+    if (failed) return "loglik raised an exception";
+    if (c->timers) {
+        c->timers->parallel_densities++;
+        c->timers->group_workers = actual;
+    }
+    /* Start at the prior and add in serial order, preserving seeded draws. */
+    for (Index g = 0; g < c->ngroups; ++g) *out += c->group_scores[g];
+    return NULL;
+}
+
 static Error density(Chain *c, double *out) {
     CHECK(prior(c, out));
     if (*out == -INFINITY) return NULL;
-    for (Index g = 0; g < c->ngroups; ++g) {
-        double value;
-        CHECK(likelihood(c, g, &value));
-        *out += value;
+    if (c->group_workers > 1) {
+        CHECK(score_groups(c, out));
+    } else {
+        for (Index g = 0; g < c->ngroups; ++g) {
+            double value;
+            CHECK(likelihood(c, g, &value));
+            *out += value;
+        }
     }
     if (isnan(*out) || *out == INFINITY) return "The log posterior must be finite or -inf";
     return NULL;

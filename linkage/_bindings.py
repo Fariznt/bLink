@@ -18,6 +18,7 @@ class Timers(ct.Structure):
         ("link_sampling_s", ct.c_double), ("parameter_sampling_s", ct.c_double),
         ("prefix_s", ct.c_double), ("prefix_length", ct.c_int64),
         ("parallel_rows", ct.c_int64), ("peak_workers", ct.c_int64),
+        ("parallel_densities", ct.c_int64), ("group_workers", ct.c_int64),
     ]
 
 
@@ -41,7 +42,7 @@ class _Chain(ct.Structure):
     )] + [("slices", ct.POINTER(_SliceState)), ("tune", ct.c_int64),
           ("tuned", ct.c_int64), ("timers", ct.POINTER(Timers)),
           ("scratch", ct.c_void_p), ("min_candidates_per_worker", ct.c_int64),
-          ("workers", ct.c_int)]
+          ("candidate_workers", ct.c_int), ("group_workers", ct.c_int), ("group_scores", ct.c_void_p)]
 
 
 _spec = find_spec("linkage._sampler")
@@ -50,6 +51,8 @@ if _spec is None:
 # CDLL releases the GIL until run_chain returns, including during model calls.
 _lib = ct.CDLL(_spec.origin)
 try:
+    if _lib.chain_size() != ct.sizeof(_Chain):
+        raise ImportError("C sampler layout mismatch. Rebuild with python -m pip install -e .")
     OPENMP = _lib.openmp_version()
     if not OPENMP:
         raise ImportError("Rebuild the linkage sampler with OpenMP enabled.")
@@ -58,6 +61,8 @@ except AttributeError as exc:
 
 # Minimum chunk size when splitting a row. See profiling/candidate_cutoff.py.
 MIN_CANDIDATES_PER_WORKER = 32
+# Fixed for the chain, independent of link eligibility. See profiling/group_cutoff.py.
+MIN_GROUPS_PER_WORKER = 12
 
 beta_cache = _lib.beta_cache
 beta_cache.argtypes = []
@@ -149,13 +154,16 @@ class Sampler:
         candidates = np.empty(capacity, dtype=np.int64)
         scores = np.empty(len(candidates))
         updated = np.empty(len(theta), dtype=np.uint8)
+        # Slice proposals score all groups, even when each candidate list is tiny.
+        ngroups = len(self.offsets) - 1
+        group_workers = max(1, min(workers, ngroups // MIN_GROUPS_PER_WORKER))
         # Bound scratch space by the largest possible team. C checks the actual
         # eligible count for each row, which can be smaller than capacity.
-        workers = max(1, min(workers, capacity // MIN_CANDIDATES_PER_WORKER))
+        candidate_workers = max(1, min(workers, capacity // MIN_CANDIDATES_PER_WORKER))
         chain = _Chain(
-            workers=workers, min_candidates_per_worker=MIN_CANDIDATES_PER_WORKER,
+            candidate_workers=candidate_workers, min_candidates_per_worker=MIN_CANDIDATES_PER_WORKER,
             na=len(links), nb=len(free), niter=len(samples), p=len(theta),
-            ngroups=len(self.offsets) - 1, nunknown=len(self.unknown),
+            ngroups=ngroups, group_workers=group_workers, nunknown=len(self.unknown),
             nswaps=len(self.swap_offsets) - 1,
             groups=self.groups.ctypes.data, rows=self.rows.ctypes.data,
             offsets=self.offsets.ctypes.data, positions=self.positions.ctypes.data,
@@ -172,9 +180,12 @@ class Sampler:
             slices=(_SliceState * len(theta))(), tune=tune,
             timers=ct.pointer(stats) if stats is not None else None,
         )
-        if workers > 1 and self.batch is None and len(self.unknown):
-            scratch = np.empty((workers, np.diff(self.offsets).max()), dtype=np.int64)
+        if candidate_workers > 1 and self.batch is None and len(self.unknown):
+            scratch = np.empty((candidate_workers, np.diff(self.offsets).max()), dtype=np.int64)
             chain.scratch = scratch.ctypes.data
+        if group_workers > 1 and len(theta):
+            group_scores = np.empty(ngroups)
+            chain.group_scores = group_scores.ctypes.data
         if self.edges is not None:
             owner = np.full(len(free), -1, dtype=np.int64)
             owner[links] = np.arange(len(links))

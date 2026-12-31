@@ -159,6 +159,8 @@ def main(request, response, paired=False):
     if hasattr(_bindings, "OPENMP"):
         result.update(threads_per_chain=config["threads"] // workers, openmp=_bindings.OPENMP,
                       min_candidates_per_worker=_bindings.MIN_CANDIDATES_PER_WORKER)
+    if hasattr(_bindings, "MIN_GROUPS_PER_WORKER"):
+        result["min_groups_per_worker"] = _bindings.MIN_GROUPS_PER_WORKER
     response.write_text(json.dumps(result, allow_nan=False))
 
 

@@ -326,8 +326,9 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         Total thread budget. Run independent chains first, queue excess
         chains, and divide the budget equally among active chains, leaving
         any remainder unused. Each chain can use its OpenMP threads to
-        score candidates for one row, with at least 32 candidates per worker
-        when split. The default runs all work sequentially.
+        score candidates for one row or groups for one slice proposal.
+        A split requires at least 32 candidates or 12 groups per worker,
+        respectively. The default runs all work sequentially.
 
     Returns
     -------
@@ -344,8 +345,8 @@ def link(loglik, log_prior, data, n_a, n_b, theta0, n_iter, groups=None,
         callback returns an invalid update mask, or a link update has no
         finite candidate score.
     RuntimeError
-        If OpenMP supplies fewer threads than requested for a candidate
-        batch, or a compiled callback raises during sampling.
+        If OpenMP supplies fewer threads than requested for scoring,
+        or a compiled callback raises during sampling.
 
     Notes
     -----

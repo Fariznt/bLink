@@ -24,7 +24,10 @@ Decorate every model callback with Numba's `@njit`. The [Python bindings](linkag
 
 The keyword-only `n_threads=1` sets the total thread budget. The sampler prioritizes independent chains and divides the budget equally among them. For example, `n_chains=3, n_threads=8` gives each chain two threads and leaves two unused. If chains outnumber threads, the remaining chains wait for a worker.
 
-With OpenMP, threads in one chain can score different candidates for the same A row. One thread draws the partner and commits the match before the next row starts. Each parallel worker gets at least 32 eligible candidates, so lists shorter than 64 stay serial. If OpenMP supplies fewer threads than the sampler requests for a row, sampling stops with a `RuntimeError`.
+Within each chain, OpenMP threads share two kinds of work. If OpenMP supplies fewer threads than requested, sampling stops with a `RuntimeError`.
+
+- **Links.** Threads score candidates for one A row, with at least 32 eligible candidates per worker. One thread draws the partner before the next row starts.
+- **Parameters.** For each slice proposal, threads evaluate `loglik` across groups, with at least 12 groups per worker. The chain adds the scores in group order. This works even with short candidate lists. Each chain still calls `update_params` once per sweep when supplied.
 
 Scorers must be deterministic and safe to call concurrently. A threaded `score_row` may receive a contiguous subset of the candidates. Write each candidate's full score to the corresponding output slot regardless of the other candidates in the batch. Serial scoring still supplies the whole list. With a fixed seed, changing thread counts preserves draw order, including NumPy random draws in compiled parameter updates.
 
@@ -108,10 +111,10 @@ Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an
 
 ## How the sampler works
 
-- [Link step](linkage/_sampler.c#L190) — With spare B rows, release one unknown link at a time. Draw from all eligible free B rows, including the old partner. An optional `score_row` callback scores a batch in one call.
+- [Link step](linkage/_sampler.c#L195) — With spare B rows, release one unknown link at a time. Draw from all eligible free B rows, including the old partner. An optional `score_row` callback scores a batch in one call.
 - **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
 - **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
-- [Parameter step](linkage/_sampler.c#L393) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
+- [Parameter step](linkage/_sampler.c#L428) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
 - [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
 - [Distributions](linkage/distributions.py) — Use `beta_logpdf`, `normal_logpdf` or `bernoulli_logpmf` inside compiled callbacks.
 

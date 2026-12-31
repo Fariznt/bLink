@@ -92,23 +92,32 @@ Use [compare_cpu.py](compare_cpu.py) for successive CPU levels on Linux. Build t
 
 ```sh
 taskset -c 0-7 .venv/bin/python -m profiling.compare_cpu /path/to/level1 S9-1-chains S9-2-candidates
+taskset -c 0-7 .venv/bin/python -m profiling.compare_cpu /path/to/level2 S9-2-candidates S9-3-groups
 ```
 
 The driver checks CPU affinity and runs the four workloads above at 1, 4 and 8 chains with eight threads. One chain also tests batch scoring, cached scoring, custom updates and candidate restriction individually. The short combined ONS and small synthetic cases use 60 pairs each. All other cases use 12.
 
 For each workload, the driver warms a separate process per build, then times one call at a time. The first pair runs the previous build followed by the current build. The next pair reverses that order. A 10 ms pause before each call is outside the timer. Matching timestamps and run indices identify the pairs across JSON files. The driver checks all link and parameter hashes and tuning counts.
 
-The [summary](summary.md) keeps the original five-run chain measurements. Candidate speedups divide the retimed Level 1 median (`aeae246`) by the Level 2 median for the same workload and chain count. This avoids comparing timings from different sessions.
+The [summary](summary.md) shows the latest median per level and divides each preceding column by the next. The serial baseline predates CPU affinity, and the first two ratios span sessions. For same-session comparisons, match timestamps across the two result directories. Each pair uses the later checkout’s timing driver with each build’s own sampler and phase timers.
 
 A separate warm profile per build reports how many rows each chain split (`parallel_rows`) and its largest scoring team (`peak_candidate_workers`) starting at Level 2. The JSON also records the compiler's OpenMP version (`openmp`), `threads_per_chain` and `min_candidates_per_worker`. With eight chains, each chain gets one thread. Restricted ONS and small synthetic lists also stay serial at every chain count.
 
 ### Choosing the cutoff
 
-The [sampler](../linkage/_sampler.c#L153) uses `max(1, min(threads_per_chain, eligible_count // 32))` workers for both scalar and batch scoring. The first split needs 64 candidates. An unrestricted ONS row has 961, enough for eight workers.
+The [sampler](../linkage/_sampler.c#L157) uses `max(1, min(threads_per_chain, eligible_count // 32))` workers for both scalar and batch scoring. The first split needs 64 candidates. An unrestricted ONS row has 961, enough for eight workers.
 
 The [row timings](results/S9-2-candidates/20261230T202650.284912Z/candidate-cutoff.json) illustrate the tradeoff. With two workers, cached ONS took 2.96 μs versus 2.87 μs serial at 32 candidates, then 3.97 μs versus 4.79 μs at 64. Scalar and ordinary batch ONS already benefited at 32. The cheap synthetic likelihood took longer in the isolated 769-candidate row with eight workers (11.44 μs versus 8.83 μs serial).
 
 Run `taskset -c 0-7 .venv/bin/python -m profiling.candidate_cutoff` with the same CPU selection to isolate one row with fixed parameters. This [diagnostic](candidate_cutoff.py) lowers the minimum to one in its own process so it can measure splits below the cutoff. It checks identical draws at 1, 2, 4 and 8 threads and saves five timings per setting after warmup.
+
+## Group scoring
+
+For each slice proposal that passes the prior check, the [sampler](../linkage/_sampler.c#L327) scores all groups at the same parameter values. The [binding](../linkage/_bindings.py#L159) reserves `max(1, min(threads_per_chain, group_count // 12))` workers per chain. Profiles report how many posterior evaluations split across threads (`parallel_densities`) and the team size (`group_workers`, one when no split ran). The JSON records the minimum as `min_groups_per_worker`.
+
+Run `taskset -c 0-7 .venv/bin/python -m profiling.group_cutoff` to measure parameter sweeps with all links fixed. The [diagnostic](group_cutoff.py) forces 1, 2, 4 and 8 workers, checks identical parameter draws and saves five warm timings per setting.
+
+In the [measurements](results/S9-3-groups/20261231T051053.879051Z/group-cutoff.json), 12 groups per worker let ONS use all eight threads at 96 groups (18.20 → 3.11 ms per sweep) while keeping the 12-row synthetic example serial. Group count is a proxy for cost. At 256 groups the cheap synthetic model still took longer with eight threads (6.85 → 10.24 μs). The full benchmark also includes link sampling.
 
 ## Measure checkAlgoMult.r
 
@@ -148,14 +157,14 @@ For a speedup, divide the baseline median by the new median for the same case, b
 
 ## Diagnose a warm call
 
-The [profiling worker](profile_engine.py) records [C phase timings](../linkage/_sampler.c#L422) during one warm call. For serial runs the first five rows below sum to `total_s` within timer precision, treating absent blocking time as zero. The adaptive sampler also reports `tuning_sweeps`, already included in the sampling budget.
+The [profiling worker](profile_engine.py) records [C phase timings](../linkage/_sampler.c#L457) during one warm call. For serial runs the first five rows below sum to `total_s` within timer precision, treating absent blocking time as zero. The adaptive sampler also reports `tuning_sweeps`, already included in the sampling budget.
 
 | Field | Package | R |
 |---|---|---|
 | `blocking_s` | Build candidate lists from the names once per restricted call using pure Python | — |
 | `initialization_s` | Entry through first chain setup | Setup excluding the known-link fit |
-| `link_sampling_s` | [Link sweep](../linkage/_sampler.c#L190), including any [swaps](../linkage/_sampler.c#L252) | [Previous assignment through final row draw](../research-prototype-files/checkAlgoMult.r#L349) |
-| `parameter_sampling_s` | [Parameter updates](../linkage/_sampler.c#L393) | [Matched observations through final state draw](../research-prototype-files/checkAlgoMult.r#L444) |
+| `link_sampling_s` | [Link sweep](../linkage/_sampler.c#L195), including any [swaps](../linkage/_sampler.c#L257) | [Previous assignment through final row draw](../research-prototype-files/checkAlgoMult.r#L349) |
+| `parameter_sampling_s` | [Parameter updates](../linkage/_sampler.c#L428) | [Matched observations through final state draw](../research-prototype-files/checkAlgoMult.r#L444) |
 | `other_s` | Remaining bookkeeping, sample storage and later chain setup | Remaining loop and timing overhead |
 | `name_model_s` | Update the name similarity intercept and precision, including the likelihood evaluations for these two parameters | [Stan refit and extraction](../research-prototype-files/checkAlgoMult.r#L452) |
 

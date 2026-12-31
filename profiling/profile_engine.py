@@ -24,13 +24,15 @@ def profile_chain_runs(kwargs, ons):
                      link_sampling_s=t.link_sampling_s, parameter_sampling_s=t.parameter_sampling_s)
         chain["parallel_rows"] = t.parallel_rows
         chain["peak_candidate_workers"] = max(1, t.peak_workers)
+        chain["parallel_densities"] = t.parallel_densities
+        chain["group_workers"] = max(1, t.group_workers)
         if ons:
             chain["name_model_s"] = t.prefix_s
         phases.append(chain)
     if len(times) > 1:
         trial["chains"] = phases
     else:
-        for key in ("parallel_rows", "peak_candidate_workers"):
+        for key in ("parallel_rows", "peak_candidate_workers", "parallel_densities", "group_workers"):
             trial[key] = phases[0][key]
 
     # Preserve the serial breakdown only when phases cannot overlap.

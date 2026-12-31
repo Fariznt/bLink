@@ -105,7 +105,7 @@ result = link(loglik, log_prior, data, len(names_a), len(names_b), theta0,
 
 1. **Link step.** With spare B rows the sampler scores the current partner and all free eligible partners for each unknown row. It calls `loglik` once per candidate or `score_row` once per batch. Serial scoring uses one batch per row. Threads may score contiguous subsets concurrently before a single draw in the original order. Draw probabilities are proportional to `exp(score)`. With equal sizes it proposes pair exchanges. Optional within-group swaps follow the ordinary moves.
 2. **Restricted moves.** If every allowed partner for a row is taken, several rows may need to exchange partners together. With candidate lists, the engine tries one such exchange per round. Every row must still receive a partner from its own list.
-3. **Parameter step.** If supplied, `update_params` runs first. The engine updates each remaining parameter in turn, holding the links and other parameters fixed. It uses `log_prior` and `loglik` for all groups, including known links.
+3. **Parameter step.** If supplied, `update_params` runs once per chain at the start of this step. The engine updates each remaining parameter in turn, holding the links and other parameters fixed. For each proposal it checks `log_prior` first. If the proposal is in support, threads may call `loglik` concurrently for different groups, including known links. The engine adds their scores to the prior in the original order.
 
 ## Usage: the checkAlgoMult.r model (one-to-many)
 
