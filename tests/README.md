@@ -9,7 +9,7 @@ Run these commands from the repository root after [installing the package](../RE
 # Integration tests that run all thirteen Python examples
 .venv/bin/python -m unittest discover -s tests/integration -v
 
-# Reference comparisons using saved R inputs
+# Reference comparisons using saved R inputs and optional Python libraries
 .venv/bin/python -m unittest discover -s tests/reference -v
 
 # All three suites
@@ -25,7 +25,7 @@ Run these commands from the repository root after [installing the package](../RE
 - [Company data](unit/test_company_data.py) checks source provenance, CSV regeneration and the split between known and hidden links.
 - [Profiling workloads](unit/test_workloads.py) check thread and chain counts, synthetic datasets, callback choices in all nine single-chain ONS examples and the rejection of invalid draws even during burn-in.
 - [Restricted matching](unit/test_candidates.py) compares all 343 combinations of nonempty candidate lists for two three-row files with the six possible permutations. It also checks assignments that require a three-way rotation and errors during swaps and cycles.
-- [Preprocessing](unit/test_preprocessing.py) checks pairwise text scores, trigram ranking by normalized similarity, ties and reserved partners.
+- [Preprocessing](unit/test_preprocessing.py) checks shared label encodings, geographic distances, a compiled grouped model, text scores and trigram candidate selection.
 - [Distributions](unit/test_distributions.py) checks reference values, normalization, invalid parameters, endpoint masses and impossible outcomes in a compiled model.
 - [Model](unit/test_model.py) checks the likelihood against a hand calculation, compares both batch scorers with scalar scores and checks seeded draws. A fixed assignment isolates the conjugate updates so the tests can distinguish counts per name from counts per company.
 
@@ -48,6 +48,12 @@ Run these commands from the repository root after [installing the package](../RE
 | `gov_orgs_ons_cached_all` | Cached | Yes | Yes | 38/40 | 0.95 |
 | `synthetic_simple` | No | No | No | 11/12 | 0.90 |
 | `synthetic_large` | No | No | No | 248/256 | 0.95 |
+
+## Preprocessing reference comparisons
+
+[These tests](reference/test_preprocessing.py) compare category codes with pandas `factorize`, set membership with scikit-learn `MultiLabelBinarizer`, and distances with scikit-learn `haversine_distances` after converting degrees to radians and angles to kilometers. They also compare nonempty strings with RapidFuzz's normalized OSA and Jaro–Winkler scores. The unit tests cover the package's convention that any empty string scores zero.
+
+Run `.venv/bin/python -m unittest tests.reference.test_preprocessing -v`. Each check skips if its reference library is unavailable. The package itself requires none of these libraries.
 
 ## R reference comparisons
 

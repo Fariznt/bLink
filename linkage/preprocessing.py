@@ -1,11 +1,164 @@
-"""Compare text fields or restrict which records can match."""
+"""Prepare record fields, pairwise comparisons and candidates for linkage models."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Hashable, Sequence
+from itertools import chain
 import re
 
 import numpy as np
 from numba import njit
 from numpy.typing import ArrayLike
+
+
+def _missing_label(value):
+    """Recognize missing scalar labels without importing a dataframe library."""
+    if value is None or value is np.ma.masked:
+        return True
+    equal = value == value
+    if isinstance(equal, (bool, np.bool_)):
+        return not equal  # NaN and NaT
+    if equal is value:  # pandas.NA propagates through comparisons
+        return True
+    raise TypeError("Labels must have scalar equality")
+
+
+def encode_categories(
+    values_a: Sequence[Hashable], values_b: Sequence[Hashable]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Give equal category labels the same integer code across both files.
+
+    Parameters
+    ----------
+    values_a, values_b : sequence of hashable labels
+        One label per record, such as an occupation or industry code.
+        Labels use Python equality. An empty string is a valid label.
+
+    Returns
+    -------
+    codes_a, codes_b : ndarray of int64
+        One code per row in each file, numbered from zero in order of first
+        appearance in A followed by B. Missing values (None, NaN, NaT,
+        pandas.NA or masked entries) get -1. Check that both codes are
+        nonnegative before scoring agreement or indexing an array.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import encode_categories
+    >>> a, b = encode_categories(["nurse", None, "cook"], ["cook", "pilot"])
+    >>> a.tolist(), b.tolist()
+    ([0, -1, 1], [1, 2])
+    """
+    codes = {}
+
+    def encode(values):
+        if isinstance(values, (str, bytes)):
+            raise TypeError("Pass a sequence with one category per record")
+        result = np.full(len(values), -1, dtype=np.int64)
+        for i, value in enumerate(values):
+            if not _missing_label(value):
+                result[i] = codes.setdefault(value, len(codes))
+        return result
+
+    return encode(values_a), encode(values_b)
+
+
+def encode_sets(
+    values_a: Sequence[Collection[Hashable]], values_b: Sequence[Collection[Hashable]]
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build aligned Boolean membership matrices for records with multiple labels.
+
+    Parameters
+    ----------
+    values_a, values_b : sequence of collections
+        Each record holds a collection of sortable labels, such as the
+        states where a company operates. Use an empty collection for known
+        absence. Missing collections and missing labels are invalid.
+
+    Returns
+    -------
+    flags_a, flags_b : ndarray of bool
+        One row per record and one column per distinct label in the sorted
+        union of both files. Repeated labels count once. The matrices are
+        dense, so use this for a modest number of distinct labels.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import encode_sets
+    >>> a, b = encode_sets([["NY", "NJ"], []], [["CA", "NY"]])
+    >>> a.tolist(), b.tolist()  # columns CA, NJ, NY
+    ([[False, True, True], [False, False, False]], [[True, False, True]])
+    """
+    labels = set()
+    for row in chain(values_a, values_b):
+        if isinstance(row, (str, bytes)) or not isinstance(row, Collection):
+            raise TypeError("Each record must contain a collection of labels")
+        labels.update(row)
+    if any(_missing_label(label) for label in labels):
+        raise ValueError("Set labels cannot be missing")
+    columns = {label: i for i, label in enumerate(sorted(labels))}
+
+    def encode(rows):
+        flags = np.zeros((len(rows), len(columns)), dtype=bool)
+        for i, row in enumerate(rows):
+            for label in row:
+                flags[i, columns[label]] = True
+        return flags
+
+    return encode(values_a), encode(values_b)
+
+
+def _coordinates(values, name):
+    """Validate latitude/longitude pairs in degrees and convert to radians."""
+    coords = np.ma.asarray(values)
+    if coords.shape == (0,):
+        coords = coords.reshape(0, 2)
+    if coords.ndim != 2 or coords.shape[1] != 2:
+        raise ValueError(f"{name} must have shape (n, 2) in latitude, longitude order")
+    if coords.dtype.kind == "O":
+        # Nullable dataframe columns can contain scalars that cannot be
+        # converted directly to float, even when the column is numeric.
+        numbers = (np.nan if _missing_label(x) else x for x in coords.flat)
+        coords = np.fromiter(numbers, float, count=coords.size).reshape(coords.shape)
+    else:
+        coords = coords.astype(float, copy=False).filled(np.nan)
+    if np.any(np.abs(coords) > [90, 180]):
+        raise ValueError(f"{name} latitude must be in [-90, 90] and longitude in [-180, 180]")
+    return np.radians(coords)
+
+
+def haversine_distance(coords_a: ArrayLike, coords_b: ArrayLike) -> np.ndarray:
+    """Return great-circle distances in kilometers for all A and B row pairs.
+
+    Parameters
+    ----------
+    coords_a, coords_b : array_like, shape (n, 2)
+        One (latitude, longitude) pair per record in degrees. Latitude must
+        be in [-90, 90] and longitude in [-180, 180].
+
+    Returns
+    -------
+    ndarray of float, shape (len(coords_a), len(coords_b))
+        Distances on a sphere of radius 6,371 km. A missing or masked coordinate
+        gives NaN for all pairs involving that record.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import haversine_distance
+    >>> haversine_distance([[0, 0]], [[0, 0], [0, 1]]).round(2).tolist()
+    [[0.0, 111.19]]
+    """
+    a = _coordinates(coords_a, "coords_a")
+    b = _coordinates(coords_b, "coords_b")
+    distances = np.empty((len(a), len(b)))
+    lat_b, lon_b = b.T
+    cos_b = np.cos(lat_b)
+    # Work one row at a time to avoid allocating additional A-by-B matrices.
+    for i, (lat, lon) in enumerate(a):
+        delta = np.abs(lon_b - lon)
+        delta = np.minimum(delta, 2 * np.pi - delta)
+        h = np.sin((lat_b - lat) / 2)**2 + np.cos(lat) * cos_b * np.sin(delta / 2)**2
+        # Roundoff can put antipodal pairs just above one.
+        distances[i] = 2 * 6371.0 * np.arcsin(np.sqrt(np.minimum(h, 1.0)))
+    return distances
 
 
 @njit
@@ -14,8 +167,8 @@ def _edit_similarity(a, b):
 
     Parameters
     ----------
-    a, b : str or bytes
-        Strings to compare, using bytes for ASCII input.
+    a, b : str, bytes or ndarray
+        Strings, ASCII bytes or arrays of Unicode code points.
 
     Returns
     -------
@@ -40,6 +193,103 @@ def _edit_similarity(a, b):
             current[j] = cost
         older, previous, current = previous, current, older
     return 1.0 - previous[m] / max(n, m)
+
+
+@njit
+def _jaro_winkler_similarity(a, b):
+    """Compare two nonempty sequences of Unicode code points."""
+    n, m = len(a), len(b)
+    radius = max(0, max(n, m) // 2 - 1)
+    matched_a = np.zeros(n, np.bool_)
+    matched_b = np.zeros(m, np.bool_)
+    matches = 0
+    for i in range(n):
+        for j in range(max(0, i - radius), min(m, i + radius + 1)):
+            if not matched_b[j] and a[i] == b[j]:
+                matched_a[i] = matched_b[j] = True
+                matches += 1
+                break
+    if matches == 0:
+        return 0.0
+
+    # Compare the matched characters in their original order in each string.
+    differences = 0
+    j = 0
+    for i in range(n):
+        if matched_a[i]:
+            while not matched_b[j]:
+                j += 1
+            differences += a[i] != b[j]
+            j += 1
+    transpositions = differences // 2
+    score = (matches / n + matches / m + (matches - transpositions) / matches) / 3
+    if score > 0.7:
+        prefix = 0
+        while prefix < min(4, n, m) and a[prefix] == b[prefix]:
+            prefix += 1
+        score += 0.1 * prefix * (1.0 - score)
+    return score
+
+
+def _character_scores(values_a, values_b, similarity):
+    """Encode each string once for constant-time character access in Numba."""
+    left = [np.fromiter(map(ord, s), np.int32, count=len(s)) for s in values_a]
+    right = [np.fromiter(map(ord, s), np.int32, count=len(s)) for s in values_b]
+    scores = np.zeros((len(left), len(right)))
+    for i, a in enumerate(left):
+        if len(a):
+            for j, b in enumerate(right):
+                if len(b):
+                    scores[i, j] = similarity(a, b)
+    return scores
+
+
+def edit_similarity(values_a: Sequence[str], values_b: Sequence[str]) -> np.ndarray:
+    """Compare whole strings using normalized optimal string alignment distance.
+
+    Parameters
+    ----------
+    values_a, values_b : sequence of str
+        One text value per row in each file. Case, punctuation and spaces count.
+
+    Returns
+    -------
+    ndarray of float, shape (len(values_a), len(values_b))
+        One minus the edit distance divided by the longer string length.
+        Insertions, deletions, substitutions and adjacent swaps cost one
+        edit each. Any pair containing an empty string scores zero.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import edit_similarity
+    >>> edit_similarity(["Bank"], ["Bank", "Bakn"]).tolist()
+    [[1.0, 0.75]]
+    """
+    return _character_scores(values_a, values_b, _edit_similarity)
+
+
+def jaro_winkler_similarity(values_a: Sequence[str], values_b: Sequence[str]) -> np.ndarray:
+    """Return Jaro–Winkler similarities for all A and B row pairs.
+
+    Parameters
+    ----------
+    values_a, values_b : sequence of str
+        One text value per row in each file. Case, punctuation and spaces count.
+
+    Returns
+    -------
+    ndarray of float, shape (len(values_a), len(values_b))
+        Scores from 0 to 1. Jaro scores above 0.7 receive a prefix boost
+        of 0.1 times the remaining gap to 1 per shared initial character,
+        up to four characters. Any pair containing an empty string scores zero.
+
+    Examples
+    --------
+    >>> from linkage.preprocessing import jaro_winkler_similarity
+    >>> jaro_winkler_similarity(["MARTHA"], ["MARHTA"]).round(4).tolist()
+    [[0.9611]]
+    """
+    return _character_scores(values_a, values_b, _jaro_winkler_similarity)
 
 
 def _tokens(name):

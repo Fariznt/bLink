@@ -67,6 +67,19 @@ The cached examples pass `model.score_row_cached` as the existing `score_row` ar
 
 The [profiling guide](profiling/README.md) describes how to time the examples and compare the package with the sampler in `checkAlgoMult.r`.
 
+## Prepare model data
+
+Import these helpers from [`linkage.preprocessing`](linkage/preprocessing.py). Pass the resulting NumPy arrays in the `data` tuple. Keep both files in the same row order you use for `link()`.
+
+| Field | Helper | What to read in `loglik` |
+|---|---|---|
+| One category per record | `codes_a, codes_b = encode_categories(a, b)` | Compare `codes_a[i]` and `codes_b[j]` when both are nonnegative. `None` and NaN get −1. |
+| Multiple labels per record | `flags_a, flags_b = encode_sets(a, b)` | Dense Boolean rows share columns in sorted label order. Combine partners with `flags_b[j] \| flags_b[k]` for a group. |
+| Latitude and longitude in degrees | `km = haversine_distance(a, b)` | `km[i, j]` is the distance in kilometers. Missing coordinates produce NaN. |
+| Text | `edit_similarity(a, b)`, `jaro_winkler_similarity(a, b)`, `token_set_similarity(a, b)` | Read the score at `[i, j]` for whole-string edits, names with shared prefixes or reordered words, respectively. |
+
+An empty collection means known absence. If a field is unobserved, carry a separate mask or check its missing code in the likelihood. Two missing codes compare equal, and a NaN distance would give an invalid log score.
+
 ## Restrict eligible pairs
 
 Pass `candidates=[[0, 2], [1, 2]]` to allow A0 to match B0 or B2 and A1 to match B1 or B2. Supply one list per A row, including known links. The engine checks that every A row can have a distinct partner and only scores eligible pairs. The [ONS example](examples/gov_orgs_ons_restriction.py) uses the [trigram helper](linkage/preprocessing.py) to build these lists from names. A missing candidate gets zero probability, even if it is the true match.
@@ -115,7 +128,7 @@ Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an
 - **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
 - **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
 - [Parameter step](linkage/_sampler.c#L428) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
-- [Preprocessing](linkage/preprocessing.py) — Prepare arrays for the `data` tuple passed to `link()`. For example, `token_set_similarity(a, b)` builds a matrix of pairwise text scores.
+- [Preprocessing](#prepare-model-data) — Prepare record attributes and pairwise comparisons for the `data` tuple.
 - [Distributions](#distributions-for-linkage-models) — Score field comparisons and parameter priors inside compiled callbacks.
 
 The beta density helper automatically reuses its last log normalizer per thread when the shape parameters match. The sampler maintains a free array for unrestricted unequal files. Candidate order can change, including between repeated updates of a row.
