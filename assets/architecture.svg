@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="368" viewBox="0 0 960 368" role="img" aria-labelledby="title desc">
+  <title id="title">Your Python code and bblink’s native engine</title>
+  <desc id="desc">You define the log likelihood and log prior in Python. Numba compiles them to native code. A Python call through ctypes starts the C sampler, which calls your model through function pointers, repeatedly updates links and parameters, and returns samples to Python.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path fill="#385570" d="M0 0 10 5 0 10Z"/>
+    </marker>
+    <marker id="call" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path fill="#08736b" d="M0 0 10 5 0 10Z"/>
+    </marker>
+    <style>
+      text {font-family: "Liberation Sans", Arial, sans-serif; font-size: 17px; fill: #304961}
+      .heading {font-size: 15px; letter-spacing: 1.75px; font-weight: bold}
+      .input {fill: white; stroke: #aac6ec; stroke-width: 1.5}
+      .name {font-size: 21px; font-weight: bold; fill: #16375c}
+      .label {font-size: 17px; font-weight: bold; text-anchor: middle}
+      .tool {font-size: 16px; text-anchor: middle; fill: #49637b}
+      .arrow {stroke: #385570; stroke-width: 2.5; marker-end: url(#arrow)}
+    </style>
+  </defs>
+
+  <rect width="960" height="368" rx="14" fill="#f9fbfd"/>
+  <rect width="333" height="368" rx="14" fill="#e6efff"/>
+  <rect x="559" width="401" height="368" rx="14" fill="#dbf3ee"/>
+  <text x="22" y="34" class="heading" style="fill:#1b509a">YOUR PYTHON CODE</text>
+  <text x="581" y="34" class="heading" style="fill:#08645f">BBLINK’S NATIVE ENGINE</text>
+
+  <rect x="21" y="53" width="291" height="91" rx="9" class="input"/>
+  <text x="40" y="90" class="name">Your model</text>
+  <text x="40" y="119">Log likelihood and log prior</text>
+
+  <rect x="21" y="194" width="291" height="153" rx="9" class="input"/>
+  <text x="40" y="227" class="name">Sampler call</text>
+  <text x="40" y="253">Pass your data and settings</text>
+  <path d="M40 270H293" stroke="#c8d4e3"/>
+  <text x="40" y="302" class="name">Results</text>
+  <text x="40" y="328">Inspect match probabilities</text>
+
+  <text x="446" y="85" class="label">Just-in-time compilation</text>
+  <path d="M313 99H574" class="arrow"/>
+  <text x="446" y="124" class="tool">with Numba</text>
+
+  <text x="446" y="218" class="label">Python-to-C bindings</text>
+  <path d="M313 232H574" class="arrow"/>
+  <text x="446" y="257" class="tool">with ctypes</text>
+
+  <text x="446" y="298" class="label">Posterior samples</text>
+  <path d="M580 312H319" class="arrow"/>
+  <text x="446" y="337" class="tool">Links and parameters</text>
+
+  <rect x="580" y="53" width="359" height="91" rx="9" fill="#fff" stroke="#8fc4ba" stroke-width="1.5"/>
+  <text x="599" y="90" class="name" style="fill:#075d56">Compiled model functions</text>
+  <text x="599" y="119">Run without the Python interpreter</text>
+
+  <path d="M612 194V150" stroke="#08736b" stroke-width="2.5" marker-end="url(#call)"/>
+  <text x="632" y="175" style="font-size:16px;font-weight:bold;fill:#08645f">Direct calls via function pointers</text>
+
+  <rect x="580" y="194" width="359" height="153" rx="9" fill="#12364b"/>
+  <text x="599" y="227" class="name" style="fill:#fff">C sampler</text>
+  <text x="599" y="253" style="fill:#fff">
+    <tspan x="599">Gibbs sampling of record links</tspan>
+    <tspan x="599" dy="23">and model parameters</tspan>
+  </text>
+  <path d="M599 294H920" stroke="#3d6071"/>
+  <text x="599" y="325" style="fill:#8ce6d7">Parallel scoring with OpenMP</text>
+</svg>

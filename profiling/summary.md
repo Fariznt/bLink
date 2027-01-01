@@ -1,5 +1,53 @@
 # Sampler performance
 
+## Full ONS runs
+
+The [full-run measurements](results/full-ons/20261231T223753Z.json) cover 4,000 iterations per chain, including 2,000 for burn-in. Each row measures elapsed time for **all** chains together. The sampler holds 200 links fixed and predicts 40 hidden links. Recovery counts the most frequent partner for each hidden row after burn-in, pooling chains when there are four.
+
+| Sampler | Chains | Threads | Warm time | Hidden links recovered | Mean P(true) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| R prototype | 1 | 1 | 2,861.86 s | 38/40 | 0.9404 |
+| First C sampler | 1 | 1 | 108.09 s | 39/40 | 0.9806 |
+| Cached scoring + updates | 1 | 1 | 14.64 s | 39/40 | 0.9805 |
+| Cached scoring + updates | 1 | 8 | 3.17 s | 39/40 | 0.9805 |
+| Cached scoring + updates | 4 | 1 | 58.25 s | 39/40 | 0.9804 |
+| Cached scoring + updates | 4 | 8 | 8.26 s | 39/40 | 0.9804 |
+| Cached scoring + updates + candidate lists | 1 | 1 | 3.77 s | 40/40 | 1.0000 |
+| Cached scoring + updates + candidate lists | 1 | 8 | 1.07 s | 40/40 | 1.0000 |
+| Cached scoring + updates + candidate lists | 4 | 1 | 14.79 s | 40/40 | 1.0000 |
+| Cached scoring + updates + candidate lists | 4 | 8 | 2.24 s | 40/40 | 1.0000 |
+
+**Comparisons.** With all candidates eligible, one chain went from 2,861.86 s in R to 108.09 s in the first C sampler, 14.64 s after algorithmic optimizations and 3.17 s with eight threads (903× overall). The first eight-thread call took 7.83 s including JIT compilation. For four chains, parallel execution gave a 7.05× speedup without candidate lists and 6.61× with them. For each fixed chain count and candidate setting, the link and parameter draws were byte-identical across thread counts.
+
+**Candidate lists.** The unrestricted model scores 961 choices for each of 40 unknown links per iteration, or 153,760,000 candidate evaluations per chain. Building the trigram lists is included in the restricted times. With `top_k=10`, ties and sharing within groups left 10 to 30 candidates per unknown row and retained all 40 true partners. That is too little work to split candidate scoring across threads, so the restricted runs parallelize across chains and likelihood groups only. The lists change the set of possible assignments, so the comparison with R uses the unrestricted runs.
+
+**Timing.** AMD Ryzen 9 8945HS, Linux, one logical CPU per physical core. The R time is a single run after 10 warm-up iterations. Package times are medians of three calls after a full-length warm-up. All use seed 1 and the same prepared input arrays. Data preparation, the initial Stan fit on known links and evaluation are outside the timer. The R prototype refits the name regression at every iteration. Both package builds update the two name coefficients by slice sampling and use model-specific draws for the other 103 parameters. The quickstart uses the generic slice sampler for all 105 parameters and enables within-group swaps, which are off here.
+
+**Interpretation.** These are fixed-iteration timings. The update procedures differ, and recovery on this example does not establish equal mixing or effective sample size. Stan reported low bulk and tail effective sample sizes during warm-up. R also reported at least 50 warnings after the timed run without listing them individually.
+
+### Reproduce the full runs
+
+Run the [benchmark driver](benchmark.py) from the repository root after building each revision. On this machine `taskset -c 0-7` selects eight distinct physical cores. Adjust the affinity for other CPUs. The [R worker](check_algo_mult.R) requires R, rstanarm and jsonlite. For this measurement a temporary copy used `first_n <- 10L` for the warm-up. The standard driver warms up for all 4,000 iterations, then starts the same timed run.
+
+```bash
+# R reference at 8ead306
+taskset -c 0-7 python -m profiling.benchmark r --iterations 4000 --repeats 1
+
+# First C sampler at fe644cf
+taskset -c 0-7 python -m profiling.benchmark first-c --iterations 4000 --repeats 3 \
+    --workload ons-batch-scoring-custom-updates
+
+# Optimized sampler at 8ead306
+for chains in 1 4; do
+    for threads in 1 8; do
+        taskset -c 0-7 python -m profiling.benchmark "chains-$chains-threads-$threads" \
+            --iterations 4000 --repeats 3 --chains "$chains" --threads "$threads" \
+            --workload ons-cached-batch-scoring-custom-updates \
+            --workload ons-cached-batch-scoring-custom-updates-candidate-restriction
+    done
+done
+```
+
 ## Workload key
 
 ONS matches 240 A rows to 1,200 B rows using names and simulated employment. Of the 240 links, 200 are fixed and 40 are unknown. The benchmarks disable within-group swaps. The linked ONS examples enable them.

@@ -1,158 +1,620 @@
-# Bayesian record linkage
+# bblink · Bayesian bipartite linkage
 
-[`link()`](linkage/engine.py) uses Gibbs sampling to estimate record links and model parameters. Each draw matches every A row to a distinct B row. For one-to-many linkage, supply one A row per link and give rows representing the same record a common group label. For example, `groups=[7, 7, 9]` lets you score company 7's two establishments together and company 9's single establishment separately.
+A high-performance record linkage engine for two files, with matching models you write in Python.
 
-## Getting started
+[Quickstart](#quickstart) · [Architecture](#architecture-and-key-design-decisions) · [Benchmarks](#performance-and-benchmarks) · [Limitations](#limitations-and-future-work) · [Usage documentation](#usage-documentation)
 
-From the repository root, install the package with Python 3.10 or newer. Building from source requires an OpenMP-capable C compiler and the matching OpenMP runtime. Reinstall after changing the C source.
+## Problem and motivation
 
-```sh
-python -m venv .venv
-.venv/bin/python -m pip install -e .
+When two files lack a shared ID, record linkage identifies which entries refer to the same person or organization. In this example, combining names with simulated employment data resolves two matches that name similarity alone gets wrong.
+
+| Name in file A | Closest name in file B | Match recovered by bblink |
+| --- | --- | --- |
+| Food StandardseAgency | Food Standards Scotland | **Food Standards Agency** |
+| Nogthumberland Ntonal Park Authority | Exmoor National Park Authority | **Northumberland National Park Authority** |
+
+To estimate how likely each match is, bblink samples possible assignments using Markov chain Monte Carlo (MCMC). On the [ONS benchmark](#performance-and-benchmarks), 4,000 iterations require nearly 154 million candidate evaluations. The R prototype took **47 minutes 42 seconds**. After compilation, bblink took **3.17 seconds** with the same pool of candidates.
+
+## Quickstart
+
+### Install from source
+
+You need Python 3.10 or newer, Python development headers and a C compiler with OpenMP support, such as GCC on Linux. On macOS, Apple Clang also needs the LLVM OpenMP runtime (`libomp`).
+
+```bash
+git clone https://github.com/Fariznt/MultiSignalRL-R.git
+cd MultiSignalRL-R
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-For a macOS source build with Apple Clang, install LLVM OpenMP and point the build at its headers and libraries. Run these commands in the project environment.
+### Link companies to establishments (example)
 
-```sh
-brew install libomp
-CPPFLAGS="-I$(brew --prefix libomp)/include" LDFLAGS="-L$(brew --prefix libomp)/lib -Wl,-rpath,$(brew --prefix libomp)/lib" .venv/bin/python -m pip install -e .
+The [base example](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/gov_orgs_ons.py) uses real organization names from the UK Office for National Statistics (ONS) with simulated spelling errors, company groups and employment reports. The goal is to match 240 rows from 107 companies in file A to their establishments among 1,200 records in file B. We know 200 links and hold back 40 to check the predictions.
+
+Run this from the repository root so Python can import the example model.
+
+```python
+from linkage import link
+from examples import gov_orgs_ons_model as ons
+
+# Load both files and prepare the comparisons the model will use.
+# Keep the 40 hidden answers (truth) out of link(). We'll check them afterward.
+data, groups, known, truth, names_a, names_b = ons.load_data()
+
+# Each iteration gives every A row a distinct partner in B and updates
+# the model's estimates of how closely matching records tend to agree.
+result = link(
+    loglik=ons.loglik,        # How well do the proposed matches explain a company's data?
+    log_prior=ons.log_prior,  # Which parameter values seem plausible before seeing any data?
+
+    # Six arrays for loglik() to use. For every A–B pair we have a name similarity
+    # score and a flag for near-exact agreement. For each file we also have
+    # employee totals and flags showing which states each record covers.
+    # These are our matching signals.
+    data=data,
+    n_a=len(names_a),         # 240 rows to match, one per establishment in A.
+    n_b=len(names_b),         # 1,200 possible partners in B.
+    theta0=ons.THETA0,        # Initial guesses for the model's 105 parameters.
+    n_iter=400,               # Repeat the matching and parameter updates 400 times.
+    burn_in=200,              # Skip the first 200 iterations when summarizing results.
+    groups=groups,            # Company ID for each A row, so we can compare company totals.
+    known_links=known,        # Fix 200 matches. Use -1 for rows whose partner is unknown.
+    within_group_swaps=True,  # Let two rows in the same company trade B partners.
+    seed=1,                   # Make the random choices reproducible.
+)
+
+matches, probabilities = result.best_links()  # Predict a partner for every A row.
+correct, mean_true = result.report(truth, names_a, names_b)  # Check the 40 hidden links.
 ```
 
-## C sampler and callbacks
+Use **`best_links()`** to get predictions. It returns each row’s most frequent partner and the fraction of retained draws that chose it. You can use it even if you have no known matches.
 
-Decorate every model callback with Numba's `@njit`. The [Python bindings](linkage/_bindings.py) call the C sampler once per chain and release the GIL for that call. Each chain has its own working arrays and NumPy random generator.
+Use **`report()`** when you have answers to check those predictions against. Here, `truth` contains the answers for 40 rows and `-1` for the 200 already fixed during fitting. The base model recovered **39 of the 40** hidden links.
 
-The keyword-only `n_threads=1` sets the total thread budget. The sampler prioritizes independent chains and divides the budget equally among them. For example, `n_chains=3, n_threads=8` gives each chain two threads and leaves two unused. If chains outnumber threads, the remaining chains wait for a worker.
+See the [full ONS example](#full-ons-example) for the model and optimizations, or go to [Usage documentation](#usage-documentation) to work with your own data.
 
-Within each chain, OpenMP threads share two kinds of work. If OpenMP supplies fewer threads than requested, sampling stops with a `RuntimeError`.
+## Architecture and key design decisions
 
-- **Links.** Threads score candidates for one A row, with at least 32 eligible candidates per worker. One thread draws the partner before the next row starts.
-- **Parameters.** For each slice proposal, threads evaluate `loglik` across groups, with at least 12 groups per worker. The chain adds the scores in group order. This works even with short candidate lists. Each chain still calls `update_params` once per sweep when supplied.
+### Development
 
-Scorers must be deterministic and safe to call concurrently. A threaded `score_row` may receive a contiguous subset of the candidates. Write each candidate's full score to the corresponding output slot regardless of the other candidates in the batch. Serial scoring still supplies the whole list. With a fixed seed, changing thread counts preserves draw order, including NumPy random draws in compiled parameter updates.
+I generalized a [model-specific R prototype](https://github.com/Fariznt/MultiSignalRL-R/blob/main/research-prototype-files/checkAlgoMult.r) from [Roee Gutman](https://vivo.brown.edu/display/rg5) into a record linkage engine, profiling each iteration to inform successive optimizations. The [resulting optimizations](#performance-and-benchmarks) made sampling **903× faster** on the ONS workload.
 
-The [Numba adapters](linkage/_callbacks.py) compile on first use and reuse code for arrays with the same dtypes and ranks. The bindings copy strided or unaligned data to aligned C-order arrays as needed. If a callback raises an exception during sampling, the sampler stops and identifies the function. To debug it, call the function directly with a small input, for example `loglik.py_func(a_rows, b_rows, theta, data)`.
+### A Python model inside a C sampler
 
-## Run the examples
+<picture>
+  <source type="image/svg+xml" srcset="assets/architecture.svg">
+  <img src="https://raw.githubusercontent.com/Fariznt/MultiSignalRL-R/main/assets/architecture.svg" alt="You define the model and pass data and settings from Python. Numba compiles your functions so the C sampler can call them directly as it updates links and parameters. It returns the samples to Python.">
+</picture>
 
-Each command reads a prepared CSV and prints its predictions alongside the held-out answers.
+You write a log likelihood and a log prior in Python and decorate both with `@njit`. Numba compiles them to machine code. When you call `link()`, bblink uses `ctypes` to pass the data and function pointers to the C sampler. The sampler can then score millions of candidates without calling back into the Python interpreter.
 
-```sh
-.venv/bin/python -m examples.synthetic_simple
-.venv/bin/python -m examples.synthetic_large
-.venv/bin/python -m examples.gov_orgs_ons
-.venv/bin/python -m examples.gov_orgs_ons_parallel
-.venv/bin/python -m examples.gov_orgs_ons_cached_all_parallel --chains 8
-.venv/bin/python -m examples.gov_orgs_ons_score_row
-.venv/bin/python -m examples.gov_orgs_ons_update_params
-.venv/bin/python -m examples.gov_orgs_ons_sr_up
-.venv/bin/python -m examples.gov_orgs_ons_restriction
-.venv/bin/python -m examples.gov_orgs_ons_all
-.venv/bin/python -m examples.gov_orgs_ons_cached
-.venv/bin/python -m examples.gov_orgs_ons_cached_updates
-.venv/bin/python -m examples.gov_orgs_ons_cached_all
+By default, the engine evaluates one candidate at a time and updates each parameter by slice sampling. You can specialize either step independently. Supply `score_row` to share calculations across candidates, or `update_params` to draw parameters with known conditional distributions and leave the rest to the slice sampler.
+
+### How the sampler moves between assignments
+
+Every A row needs a distinct B partner. When B has unpaired rows, the sampler scores the current partner and every other unpaired B row to pick the next link assignment. With equally sized files, every B row is taken, so single-row updates would leave the sampler stuck. For each unfixed row, the sampler picks another unfixed row at random when possible. It then chooses whether to keep or swap their partners with probabilities proportional to the likelihoods of the two assignments.
+
+### Two levels of parallelism
+
+**Across chains.** Each chain has its own assignments, parameter values and random number stream, so chains can run independently. The engine divides the `n_threads` budget evenly among active chains. With eight threads and four chains, each chain gets two threads. If there are more chains than threads, the remaining chains wait their turn.
+
+**Within a chain.** Each update in Gibbs sampling depends on earlier choices, but two expensive parts of an update can run in parallel.
+
+1. **Scoring candidate matches.** Choosing a partner for one A row changes which B rows are available next. The engine therefore updates one row at a time, splitting that row’s eligible candidates for scoring evenly among workers. If you supply a batch scoring function `score_row`, each worker calls it on its own batch. Short lists stay on one thread.
+2. **Evaluating parameter proposals.** During slice sampling, the engine evaluates each proposed parameter value against all groups. With the links and proposed parameters fixed, workers can compute each group’s log likelihood independently. The sampler then adds their contributions to the log prior in a fixed order to obtain the proposal’s unnormalized log posterior.
+
+The engine keeps the order of random draws and sums fixed so that changing the thread count preserves reproducibility.
+
+## Performance and benchmarks
+
+**In progress.** Larger workloads are next. Each ONS chain runs for 4,000 iterations, including 2,000 for burn-in. The first two rows time **one chain**, starting with the [R prototype](#development). The parallelism row compares the total time for **four chains** running sequentially on one thread versus concurrently on eight threads.
+
+| Optimization | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Native sampling engine | 47 min 42 s | 108.09 s | 26.48× |
+| Algorithmic optimizations | 108.09 s | 14.64 s | 7.39× |
+| Parallelism | 58.25 s | 8.26 s | 7.05× |
+
+The table data above is from matching all eligible candidates. With the optional optimization of [name-based candidate lists](#restrict-the-possible-matches) the eight-thread run took **1.07 s** for one chain, including list construction (down from our original ~48 minutes!).
+
+The R prototype recovered **38/40** hidden matches and bblink recovered **39/40**. I measured sampling time on an AMD Ryzen 9 8945HS after warm-up, using one run for R and the median of three runs at each optimization stage for bblink. Including model compilation, the first eight-thread run of one unrestricted chain took **7.83 s**.
+
+The **26.48×** speedup in the first row includes both the [move to C](#a-python-model-inside-a-c-sampler) and the elimination of nested sampling. The R prototype spent [64% of its profiled runtime](https://github.com/Fariznt/MultiSignalRL-R/blob/main/profiling/summary.md#ons-profiles--seconds-per-call--1-chain--10-sweeps) refitting a Bayesian regression in Stan at every iteration. I used slice sampling to update the two name-similarity parameters directly within the existing chain.
+
+### Algorithmic optimizations
+
+- **Cache distribution calculations.** Many candidate names have different similarity scores but share the same beta distribution. The engine computes the distribution’s normalizing constant once and reuses it as long as both shape parameters stay the same.
+- **Track available partners.** Previously, updating one A row required scanning all of B to find the unassigned rows. The sampler now keeps an array of free B rows. When a row changes partners, its old partner takes the new partner’s place in that array.
+- **Reuse the current log posterior.** Slice sampling updates one parameter at a time. At the end of each update we already know the log posterior at the starting point for the next parameter. Reusing it saves a pass over every group.
+- **Tune the search interval.** The slice sampler used to start every parameter’s search with an interval of width one. If the interval is too narrow, the sampler repeatedly expands it. If it is too wide, the sampler spends time shrinking it. During burn-in, the engine counts expansions and contractions to tune a separate starting width for each parameter.
+- **Reuse state scores across candidates.** For a given company and state, a candidate establishment either has employees there or it doesn’t. The [ONS batch scorer](#full-ons-example) computes the contribution of both possibilities once per batch. Scoring each candidate then takes one lookup per state.
+
+### Parallelism
+
+Within-chain parallelism alone reduced runtime from **14.64 s to 3.17 s (4.62×)** on eight threads, bringing the overall speedup over R to **903×**. With four chains, using both [levels of parallelism](#two-levels-of-parallelism) yielded a **7.05×** speedup on the same eight threads.
+
+For both chain counts, the one-thread and eight-thread runs with the same seed produced byte-identical arrays of sampled links and parameters.
+
+See the [profiling summary](https://github.com/Fariznt/MultiSignalRL-R/blob/main/profiling/summary.md#full-ons-runs) for individual timings, run settings and sampling diagnostics. The [saved R runs](https://github.com/Fariznt/MultiSignalRL-R/tree/main/research-prototype-files/checkAlgoMult_runs) contain the model-specific R prototype’s earlier simulations and link recovery results.
+
+## Limitations and future work
+
+- **Fixed match counts.** bblink specializes in two-file linkage where each A row has a distinct B partner. Sampling the addition and removal of links would allow us to support unmatched A records and unknown numbers of matches per group.
+- **Nearly equal file sizes.** When few B rows are free, the chain can mix slowly. Extending the equal-size swap step would let any two unfixed rows exchange partners directly. The best threshold for switching to swaps is still an open question.
+- **Thread scheduling.** When scoring possible partners for one A row, the engine requires at least 32 candidates per worker before splitting the work. Measuring scoring time during warm-up could help the sampler choose a better threshold for each model.
+- **GPU acceleration.** [Sequential dependencies in MCMC](https://arxiv.org/abs/1608.04329) limit how much work a GPU can do at once. Here, each link update changes which partners are available next. A GPU prototype (run on RTX 4070 Mobile) tied eight CPU threads on the ONS link step. Larger candidate pools or batches of independent chains could give the GPU more work between updates.
+
+## Usage documentation
+
+[Full ONS example](#full-ons-example) · [Model](#write-a-likelihood-and-a-prior) · [`link()`](#run-the-sampler) · [Results](#read-the-results) · [Groups](#match-one-record-to-several-rows) · [Candidates](#restrict-the-possible-matches) · [Callbacks](#supply-optional-model-functions) · [Preprocessing](#prepare-model-inputs) · [Distributions](#evaluate-log-probabilities-and-densities)
+
+Each **draw** is one sampled assignment of every row of A to a distinct row of B, together with the corresponding model parameters. Some B rows may remain unused. All row indices start at zero, so keep your input arrays, labels and any known matches in the same row order.
+
+### Full ONS example
+
+Here’s the [ONS model](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/gov_orgs_ons_all.py) from scratch, with candidate restriction, batch scoring and custom parameter updates to exercise most of the package's functionality. We run four chains on eight threads. The only file you need beyond the installed package to run this is the [example CSV](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/data/gov_orgs_ons.csv).
+
+Run the blocks in order from the repository root. For a smaller starting point, skip to [Write a likelihood and a prior](#write-a-likelihood-and-a-prior).
+
+#### 1. Prepare the two files
+
+Each row of A names an establishment but reports employment for its whole company. Rows in the same group repeat that company report. Each row of B describes one establishment. We compare names individually and employment once per company.
+
+```python
+import csv
+from math import exp, inf, log, sqrt
+
+import numpy as np
+from numba import njit
+
+from linkage import link
+from linkage.distributions import bernoulli_logpmf, beta_logpdf, normal_logpdf
+from linkage.preprocessing import token_set_similarity, trigram_candidates
+
+with open("examples/data/gov_orgs_ons.csv", encoding="utf-8", newline="") as source:
+    rows = list(csv.DictReader(source))
+
+a = [row for row in rows if row["file"] == "A"]
+b = [row for row in rows if row["file"] == "B"]
+names_a = [row["name"] for row in a]
+names_b = [row["name"] for row in b]
+groups = np.array([int(row["group"]) for row in a])
+known = np.array([int(row["known_b"]) for row in a])
+truth = np.array([int(row["true_b"]) for row in a])
+
+# Keep name scores inside (0, 1) for the beta density.
+similarity = token_set_similarity(names_a, names_b)
+similarity = np.clip(similarity, 0.0001, 0.9999)
+near_exact = similarity >= 0.9
+
+states = [f"state_{s:02d}" for s in range(1, 51)]
+emp_a = np.array([[row[s] for s in states] for row in a], dtype=float)
+emp_b = np.array([[row[s] for s in states] for row in b], dtype=float)
+
+total_a = emp_a.sum(axis=1)
+total_b = emp_b.sum(axis=1)
+flags_a = emp_a != 0
+flags_b = emp_b != 0
+data = (similarity, near_exact, total_a, total_b, flags_a, flags_b)
+
+# Keep the ten closest eligible names, ties and candidates shared by a group.
+allowed = trigram_candidates(names_a, names_b, top_k=10, known_links=known, groups=groups)
 ```
 
-The [synthetic example](examples/synthetic_simple.py) estimates a shared offset from noisy measurements. The [larger example](examples/synthetic_large.py) uses the same model with 256 rows, 1,024 possible partners and four chains running concurrently.
+#### 2. Define the 105 parameters and their prior
 
-The ONS examples use the same [model](examples/gov_orgs_ons_model.py), data, seed and within-group swaps. They vary the optional callbacks and candidate restriction. The single-chain examples default to 4,000 iterations.
+| Entries in `theta` | Meaning |
+| --- | --- |
+| `0`, `1` | Logit of mean name similarity and precision of the beta distribution |
+| `2` | Probability that name similarity is at least 0.9 |
+| `3`, `4` | Mean and standard deviation of the log ratio of reported to linked employment |
+| `5:55`, `55:105` | State agreement probabilities for absence and presence of employment |
 
-The [default parallel example](examples/gov_orgs_ons_parallel.py) uses scalar scoring and splits long lists across threads. The [cached parallel example](examples/gov_orgs_ons_cached_all_parallel.py) uses cached batch scoring, custom updates and restricted candidates. Both default to four chains of 400 iterations with an eight-thread budget. Use `--chains 8` for eight chains and `--iterations` to change the sweeps per chain.
+The original model scores agreement on both absence and presence in each state. These flags are complements, so they agree on the same observations. We keep both sets of parameters to reproduce the workload.
 
-The cached examples pass `model.score_row_cached` as the existing `score_row` argument. For each state, a candidate either has employees there or it doesn't. The scorer calculates the two possible contributions once per batch, accounting for any employees at sibling establishments. Each candidate then needs one lookup per state. The table is local to that call. See the [benchmark results](profiling/summary.md).
+```python
+theta0 = np.empty(105)
+theta0[:5] = [1.3, 4.7, 0.2, 1.0, 1.0]
+theta0[5:] = 0.7
 
-[Gov Orgs ONS.csv](examples/Gov%20Orgs%20ONS.csv) supplies the institution names. Employment, group membership, errors and links are simulated. The three [experimental CSVs](examples/data/) are included. To regenerate them, run `.venv/bin/python -m examples.prepare_data`. The [preparation script](examples/prepare_data.py) keeps known links in `known_b` and evaluation labels in `true_b`. A value of `-1` excludes a row from that role.
+@njit
+def log_prior(theta):
+    intercept, phi, p_exact, mean, sd = theta[:5]
+    if phi <= 0 or sd <= 0 or not 0 < p_exact < 1:
+        return -inf
 
-[Testing instructions](tests/README.md) cover unit tests, end-to-end example tests and comparisons against saved R runs. Only the R comparisons require `Rscript`.
+    # Normal priors on the name coefficients and a uniform prior on p_exact.
+    lp = -0.5 * ((intercept - 1.3) / 0.5) ** 2
+    lp -= 0.5 * ((phi - 4.7) / 0.5) ** 2
 
-The [profiling guide](profiling/README.md) describes how to time the examples and compare the package with the sampler in `checkAlgoMult.r`.
+    # Normal/inverse-gamma prior expressed in terms of sd rather than variance.
+    lp -= 3 * log(sd) + (50 + mean**2) / sd**2
+    for p in theta[5:]:
+        if not 0 < p < 1:
+            return -inf
+        lp -= 0.3 * log(p) + 0.7 * log(1 - p)  # Beta(0.7, 0.3)
+    return lp
+```
 
-## Prepare model data
+#### 3. Score a company
 
-Import these helpers from [`linkage.preprocessing`](linkage/preprocessing.py). Pass the resulting NumPy arrays in the `data` tuple. Keep both files in the same row order you use for `link()`.
+For a proposed set of links, add up the individual name scores, sum the linked establishments’ employee counts and take the union of the states where they operate. The company contributes one employment residual and one pattern of state agreements, regardless of how many establishments it has.
 
-| Field | Helper | What to read in `loglik` |
-|---|---|---|
-| One category per record | `codes_a, codes_b = encode_categories(a, b)` | Compare `codes_a[i]` and `codes_b[j]` when both are nonnegative. `None` and NaN get −1. |
-| Multiple labels per record | `flags_a, flags_b = encode_sets(a, b)` | Dense Boolean rows share columns in sorted label order. Combine partners with `flags_b[j] \| flags_b[k]` for a group. |
-| Latitude and longitude in degrees | `km = haversine_distance(a, b)` | `km[i, j]` is the distance in kilometers. Missing coordinates produce NaN. |
-| Text | `edit_similarity(a, b)`, `jaro_winkler_similarity(a, b)`, `token_set_similarity(a, b)` | Read the score at `[i, j]` for whole-string edits, names with shared prefixes or reordered words, respectively. |
+```python
+@njit
+def name_score(x, near_exact, mu, theta):
+    phi, p_exact = theta[1], theta[2]
+    similarity_score = beta_logpdf(x, mu * phi, (1 - mu) * phi)
+    flag_score = bernoulli_logpmf(near_exact, p_exact)
+    return similarity_score + flag_score
 
-An empty collection means known absence. If a field is unobserved, carry a separate mask or check its missing code in the likelihood. Two missing codes compare equal, and a NaN distance would give an invalid log score.
+@njit
+def state_score(agree, s, theta):
+    absence_score = bernoulli_logpmf(agree, theta[5 + s])
+    presence_score = bernoulli_logpmf(agree, theta[55 + s])
+    return absence_score + presence_score
 
-## Restrict eligible pairs
+@njit
+def loglik(a_rows, b_rows, theta, data):
+    similarity, near_exact, total_a, total_b, flags_a, flags_b = data
+    mu = 1.0 / (1.0 + exp(-theta[0]))
+    names, total = 0.0, 0.0
+    present = np.zeros(50, np.bool_)
+    for i, j in zip(a_rows, b_rows):
+        names += name_score(similarity[i, j], near_exact[i, j], mu, theta)
+        total += total_b[j]
+        for s in range(50):
+            if flags_b[j, s]:
+                present[s] = True
 
-Pass `candidates=[[0, 2], [1, 2]]` to allow A0 to match B0 or B2 and A1 to match B1 or B2. Supply one list per A row, including known links. The engine checks that every A row can have a distinct partner and only scores eligible pairs. The [ONS example](examples/gov_orgs_ons_restriction.py) uses the [trigram helper](linkage/preprocessing.py) to build these lists from names. A missing candidate gets zero probability, even if it is the true match.
+    i = a_rows[0]  # All rows in this group carry the same company report.
+    residual = log(max(total_a[i], 1e-8)) - log(max(total, 1e-8))
+    company = normal_logpdf(residual, theta[3], theta[4])
+    for s in range(50):
+        company += state_score(present[s] == flags_a[i, s], s, theta)
+    return names + company
+```
 
-## A single numeric signal
+#### 4. Reuse work across candidate matches
 
-Here the measurement on A differs from its partner on B by an unknown offset plus standard normal noise. The prior on the offset is standard normal. The sampler learns the offset along with the links.
+Only the partner at `pos` changes. Score the other establishments once, then tabulate how much each state contributes if the candidate has zero or nonzero employment there. Each output must equal the corresponding full company score.
+
+```python
+@njit
+def score_row(a_rows, b_rows, pos, candidates, theta, data, out):
+    similarity, near_exact, total_a, total_b, flags_a, flags_b = data
+    mu = 1.0 / (1.0 + exp(-theta[0]))
+    base, total = 0.0, 0.0
+    present = np.zeros(50, np.bool_)
+    for k in range(len(a_rows)):
+        if k == pos:
+            continue
+        i, j = a_rows[k], b_rows[k]
+        base += name_score(similarity[i, j], near_exact[i, j], mu, theta)
+        total += total_b[j]
+        for s in range(50):
+            if flags_b[j, s]:
+                present[s] = True
+
+    i = a_rows[pos]
+    lookup = np.empty((50, 2))
+    for s in range(50):
+        # Without employees in this state, the candidate leaves the group unchanged.
+        lookup[s, 0] = state_score(present[s] == flags_a[i, s], s, theta)
+        # With employees here, the group is guaranteed to be present.
+        lookup[s, 1] = state_score(flags_a[i, s], s, theta)
+
+    log_total = log(max(total_a[i], 1e-8))
+    for k, j in enumerate(candidates):
+        name = name_score(similarity[i, j], near_exact[i, j], mu, theta)
+        residual = log_total - log(max(total + total_b[j], 1e-8))
+        company = normal_logpdf(residual, theta[3], theta[4])
+        for s in range(50):
+            flag = int(flags_b[j, s])
+            company += lookup[s, flag]
+        out[k] = base + name + company
+```
+
+#### 5. Draw 103 parameters directly
+
+The prior and likelihood give us closed-form conditional distributions for the name flag, employment residuals and state agreement probabilities. We draw these ourselves and return a mask telling the sampler which two parameters still need slice sampling.
+
+```python
+@njit
+def beta_draw(alpha, beta):
+    # Avoid rounding a draw to exactly 0 or 1, outside the prior support.
+    draw = np.random.beta(alpha, beta)
+    if draw == 0.0:
+        return np.nextafter(0.0, 1.0)
+    if draw == 1.0:
+        return np.nextafter(1.0, 0.0)
+    return draw
+
+@njit
+def update_params(theta, links, groups, data):
+    _, near_exact, total_a, total_b, flags_a, flags_b = data
+    n = groups.max() + 1  # The engine renumbers group labels from zero.
+    n_exact = 0
+    representative = np.empty(n, np.int64)
+    totals = np.zeros(n)
+    present = np.zeros((n, 50), np.bool_)
+    for i, j in enumerate(links):
+        g = groups[i]
+        if near_exact[i, j]:
+            n_exact += 1
+        representative[g] = i
+        totals[g] += total_b[j]
+        for s in range(50):
+            if flags_b[j, s]:
+                present[g, s] = True
+    theta[2] = beta_draw(1 + n_exact, 1 + len(links) - n_exact)
+
+    # One observation per company for the employment model.
+    residuals = np.empty(n)
+    agreement_counts = np.zeros(50)
+    for g, i in enumerate(representative):
+        residuals[g] = log(max(total_a[i], 1e-8)) - log(max(totals[g], 1e-8))
+        for s in range(50):
+            if present[g, s] == flags_a[i, s]:
+                agreement_counts[s] += 1
+
+    mean = residuals.mean()
+    sum_squares = ((residuals - mean) ** 2).sum()
+    shape = (1 + n) / 2
+    rate = (sum_squares + 100 + 2 * n * mean**2 / (2 + n)) / 2
+    # Draw the precision, then convert it to a standard deviation.
+    precision = np.random.gamma(shape, 1 / rate)  # NumPy expects a scale of 1 / rate.
+    theta[4] = 1 / sqrt(precision)
+    theta[3] = np.random.normal(n * mean / (2 + n), theta[4] / sqrt(2 + n))
+
+    for s in range(50):
+        alpha = 0.7 + agreement_counts[s]
+        beta = 0.3 + (n - agreement_counts[s])
+        theta[5 + s] = beta_draw(alpha, beta)
+        theta[55 + s] = beta_draw(alpha, beta)
+
+    updated = np.ones(len(theta), np.bool_)
+    updated[:2] = False  # Slice-sample the name intercept and precision.
+    return updated
+```
+
+#### 6. Run four chains and check the hidden matches
+
+```python
+result = link(
+    loglik=loglik,
+    log_prior=log_prior,
+    data=data,
+    n_a=len(a),
+    n_b=len(b),
+    theta0=theta0,
+    n_iter=4000,
+    burn_in=2000,
+    groups=groups,
+    known_links=known,
+    within_group_swaps=True,
+    candidates=allowed,
+    score_row=score_row,
+    update_params=update_params,
+    n_chains=4,
+    n_threads=8,
+    seed=1,
+)
+matches, probabilities = result.best_links()
+correct, mean_true = result.report(truth, names_a, names_b)
+```
+
+With this seed the four chains recovered **40 of 40** hidden matches. The example uses the same initial values and within-company swaps as the quickstart. The [benchmark](#performance-and-benchmarks) uses the prototype’s starting values and disables those swaps for comparison with R.
+
+### Write a likelihood and a prior
+
+Suppose two files measure the same quantity, but one instrument has an unknown offset. For a matched pair, assume the difference A minus B is normally distributed with mean `theta[0]` and standard deviation 1. Give the offset a standard normal prior.
 
 ```python
 import numpy as np
 from numba import njit
 from linkage import link
+from linkage.distributions import normal_logpdf
 
 @njit
 def loglik(a_rows, b_rows, theta, data):
-    """Log likelihood of one pair, up to a constant."""
-    first, second = data
-    residual = first[a_rows[0]] - second[b_rows[0]] - theta[0]
-    return -0.5 * residual**2
+    a, b = data
+    difference = a[a_rows[0]] - b[b_rows[0]]
+    return normal_logpdf(difference, theta[0], 1.0)
 
 @njit
 def log_prior(theta):
-    """Log prior on the measurement offset."""
-    return -0.5 * theta[0]**2
+    return normal_logpdf(theta[0], 0.0, 1.0)
 
-data = (np.array([21., 9.]), np.array([8., 30., 20.]))
-result = link(loglik, log_prior, data, n_a=2, n_b=3, theta0=[0.],
-              n_iter=500, burn_in=100, n_chains=2, seed=7)
-rows, probability = result.best_links()
-print(rows, probability)
+a = np.array([10.4, 20.3, 70.5])
+b = np.array([20.0, 10.0, 70.0, 12.0])
+result = link(
+    loglik, log_prior, data=(a, b), n_a=len(a), n_b=len(b),
+    theta0=[0.0], n_iter=500, known_links=[-1, -1, 2],
+    n_chains=2, seed=7,
+)
 ```
 
-Indices start at zero. Set `known_links[a]` to a fixed B index or to `-1` for an unknown link. Each chain starts from a random assignment of the unknown rows. Each iteration stores the links and parameters after both updates. `result.links` and `result.theta` have dimensions (chains, iterations, rows or parameters).
+**`loglik(a_rows, b_rows, theta, data) → float`** returns the natural log likelihood of one group. The two index arrays have the same length. Each `a_rows[k]` is paired with `b_rows[k]`. By default each A row is its own group, so both arrays have length one. For multiple signals, add their log likelihoods if you model them as conditionally independent.
 
-`best_links` pools the retained samples from each chain. Its probabilities are the observed frequencies of the per-row modes. Two A rows can have the same most frequent match even though no draw uses a B row twice. To see which partners were assigned together, inspect a single draw such as `result.links[0, -1]`.
+**`log_prior(theta) → float`** returns the joint log prior density of the parameters, up to an additive constant. The sampler gives all feasible assignments equal prior weight. It adds the parameter log prior once to the sum of the group log likelihoods, including groups with known matches. Return `-np.inf` for an invalid parameter proposal so the sampler can reject it before evaluating the likelihood. For a model with no unknown parameters, pass `theta0=[]` and return `0.0` from the prior.
 
-## Burn-in and automatic slice tuning
+Decorate these functions and any optional callbacks with Numba's `@njit`. Use Numba-compatible code inside them. Treat inputs as read-only except where specified below. Scoring functions must be deterministic and safe to call concurrently. Return finite log scores or `-np.inf` for impossible outcomes. Each link update needs at least one finite score. Use `candidates` for hard exclusions so the sampler respects them when it initializes the links.
 
-`link(burn_in=...)` sets how many initial draws per chain to skip in summaries. The default is `n_iter // 5`. Each slice width starts at one and adjusts based on how often the interval expands or shrinks. Tuning ends after at most `min(burn_in, 400, n_iter // 5)` sweeps. Set `burn_in=0` in `link()` to disable tuning.
+### Run the sampler
 
-`result.links` and `result.theta` keep all draws. To try another cutoff without rerunning the sampler, pass `burn_in` to `best_links()` or `report()`. Both honor your cutoff and warn if it falls before `result.tuning`, the last sweep used for tuning across all chains. This leaves the default `result.burn_in` unchanged.
+```text
+link(loglik, log_prior, data, n_a, n_b, theta0, n_iter,
+     groups=None, known_links=None, n_chains=1, seed=None,
+     score_row=None, update_params=None, within_group_swaps=False,
+     candidates=None, burn_in=None, *, n_threads=1)
+```
 
-## How the sampler works
+Each **chain** starts with its own random assignment consistent with the known links and candidate lists. All chains start at `theta0`. Each iteration updates the links, then the parameters, and saves both in a `LinkResult`. The initial iterations you set aside before summarizing the draws are called **burn-in**.
 
-- [Link step](linkage/_sampler.c#L195) — With spare B rows, release one unknown link at a time. Draw from all eligible free B rows, including the old partner. An optional `score_row` callback scores a batch in one call.
-- **Equal file sizes** — Every B row is occupied. For each unknown A row, the engine picks a different unknown row uniformly and draws between keeping and swapping their partners. It evaluates `loglik` once per affected group for each choice. With fewer than two unknowns the assignment is fixed. As with any local sampler, hard exclusions can disconnect feasible assignments and strongly peaked scores can slow mixing.
-- **Within-group swaps** — Set `within_group_swaps=True` to let two unknown rows in the same group exchange partners after the regular link sweep. An exchange preserves the set of partners assigned to the group. The default is `False`.
-- [Parameter step](linkage/_sampler.c#L428) — An optional `update_params` callback redraws parameters in place and returns a boolean mask. Each remaining parameter gets a slice draw using the prior and all groups, including known links. Each slice starts with the current width and has up to 99 expansion steps split randomly between the ends. The accepted log posterior is reused for the next parameter in the same sweep.
-- [Preprocessing](#prepare-model-data) — Prepare record attributes and pairwise comparisons for the `data` tuple.
-- [Distributions](#distributions-for-linkage-models) — Score field comparisons and parameter priors inside compiled callbacks.
+| Argument | What to supply |
+| --- | --- |
+| `loglik`, `log_prior` | The two required functions above. |
+| `data` | A tuple of NumPy arrays for the model, such as two columns `(a, b)` or a single comparison matrix `(scores,)`. |
+| `n_a`, `n_b` | Row counts after making any copies in A. They must satisfy `1 <= n_a <= n_b`. |
+| `theta0` | A one-dimensional array of finite starting values with a finite log prior. Its order defines the meaning of each entry in `theta`. |
+| `n_iter` | Positive number of iterations per chain, including burn-in. |
+| `groups` | One integer label per A row. Equal labels tell the sampler to score those rows together. |
+| `known_links` | One integer per A row. Use the fixed B index for a known match and `-1` for an unknown match. Fixed indices must be distinct. By default all links are unknown. |
+| `n_chains` | Positive number of independent chains. |
+| `seed` | A nonnegative integer for reproducible draws, including NumPy draws in `update_params`. Omit for a fresh seed. |
+| `score_row`, `update_params` | Optional functions for scoring several candidates at once or drawing parameters yourself. |
+| `within_group_swaps` | Set to `True` to try additional exchanges between unfixed rows in the same group. |
+| `candidates` | One list of allowed B indices per A row. By default all pairs consistent with the known matches are allowed. |
+| `burn_in` | Initial draws to skip per chain in summaries. Defaults to `n_iter // 5`. Choose `0 <= burn_in < n_iter`. Setting it to zero disables tuning of the slice sampler. |
+| `n_threads` | Positive thread budget shared across chains and scoring within chains. Pass by keyword. Changing the thread count preserves the draws for a fixed seed. |
 
-The beta density helper automatically reuses its last log normalizer per thread when the shape parameters match. The sampler maintains a free array for unrestricted unequal files. Candidate order can change, including between repeated updates of a row.
+For example, `n_chains=4, n_threads=8` runs four chains with up to two threads each. If there are fewer threads than chains, the remaining chains wait their turn. With one chain, increasing `n_threads` lets the sampler divide expensive scoring work across threads.
 
-The engine expects callbacks to leave their inputs unchanged except for `score_row`'s output and `update_params`'s parameter vector. Return `-np.inf` from `log_prior` to exclude invalid parameter values before scoring. Leave at least one feasible candidate for every link update. Keep model arrays consistent with the declared row counts because compiled code can omit bounds checks.
+### Read the results
 
-## Distributions for linkage models
+Use `best_links()` to predict matches with or without labeled data. Use `report()` to evaluate those predictions when you have a separate answer key. Both summarize the same saved draws.
 
-Import these functions from [`linkage.distributions`](linkage/distributions.py). Each returns one natural log score, including the normalizing constant. Pass one-dimensional NumPy arrays for probability vectors, counts and Dirichlet concentrations.
+In the offset example, `known_links=[-1, -1, 2]` fixes only the third row during fitting. When evaluating, `truth=[1, 0, -1]` checks the first two rows and skips the third. Counting the fixed row would give the model credit for an answer it was given.
 
-| Model input | Function | Interpretation |
-|---|---|---|
-| Exact agreement | `bernoulli_logpmf(event, p)` | Boolean event with agreement probability `p` |
-| Agreement level | `categorical_logpmf(k, probs)` | Zero-based index into the probabilities for levels such as different, similar and exact |
-| Number of agreements | `binomial_logpmf(k, n, p)` | `k` successes in `n` independent trials sharing `p` |
-| Counts by level | `multinomial_logpmf(counts, probs)` | Histogram of independent comparisons with a common probability vector and fixed total `sum(counts)` |
-| Number of discrepancies | `poisson_logpmf(k, rate)` | Count with expected value `rate` |
-| Continuous similarity | `beta_logpdf(x, alpha, beta)` | Beta density, including its limiting value at 0 and 1 |
-| Similarity with exact endpoints | `zero_one_inflated_beta_logpdf(x, alpha, beta, p_zero, p_one)` | Probability masses at 0 and 1, with the remaining weight on a beta density |
-| Measurement difference or log ratio | `normal_logpdf(x, mean, sd)` | Normal error with standard deviation `sd` |
-| Prior on level probabilities | `dirichlet_logpdf(x, alpha)` | Positive probabilities summing to one, with one concentration per level |
-| Prior on precision | `gamma_logpdf(x, shape, rate)` | Mean `shape / rate` |
-| Prior on variance | `inverse_gamma_logpdf(x, shape, scale)` | The reciprocal has a gamma distribution with rate `scale` |
+```python
+matches, probabilities = result.best_links()
+offsets = result.theta[:, result.burn_in:, 0]
+print(matches, probabilities)
+print(offsets.mean(), np.quantile(offsets, [0.025, 0.975]))
 
-For example, `categorical_logpmf(2, probs)` scores an exact match when the levels are ordered as different, similar and exact. A zero probability gives `-inf`, which excludes that candidate. When learning a vector of `K` probabilities with the default slice sampler, store `K - 1` in `theta` and compute the last as one minus their sum. Reject proposals outside the simplex in `log_prior`.
+# Evaluate the two unknown links. Exclude the link fixed during fitting.
+truth = [1, 0, -1]
+correct, mean_true = result.report(truth, a, b)
+```
 
-For raw similarity scores with many exact zeros or ones, the endpoint mixture lets you model their frequencies directly. An ordinary beta density can be infinite at these endpoints, and the sampler rejects infinite positive scores. The [ONS example](examples/gov_orgs_ons_model.py) keeps its original clipped beta model.
+**`result.best_links(burn_in=None) → (matches, probabilities)`** pools the retained draws across chains. For each A row `i`, `matches[i]` is the most frequent B partner and `probabilities[i]` is the fraction of draws that chose it. Ties go to the first partner observed in chain order, then draw order.
+
+In the offset example, A row 0 matched B row 1 in 635 of 800 retained draws (79.4%). The fixed match for A row 2 appears in every draw.
+
+These are **row-by-row summaries**. Two A rows can have the same most frequent partner. To see a complete assignment that obeys all constraints, use one draw, such as `result.links[0, -1]`.
+
+**`result.report(truth, values_a, values_b, burn_in=None) → (correct, mean_true)`** prints the predicted and true B indices and the fraction of draws choosing each. Supply one true B index per A row, using `-1` to skip rows, and one display label per row of each file. Include at least one row to evaluate. The return values are the number of correct predictions and the average fraction of draws choosing the true partner across evaluated rows.
+
+| `LinkResult` attribute | Contents |
+| --- | --- |
+| `links` | Integer array of shape `(n_chains, n_iter, n_a)`. Entry `[c, i, a]` is the B partner of A row `a` in draw `i` of chain `c`. |
+| `theta` | Float array of shape `(n_chains, n_iter, len(theta0))`. Entry `[c, i]` gives the parameters for the same draw. |
+| `burn_in` | Default number of initial draws to skip in each chain. |
+| `tuning` | Smallest cutoff that excludes all iterations used to tune slice widths across all chains. Zero means no tuning occurred. |
+
+Both arrays include burn-in. You can change the cutoff in either summary without rerunning the sampler. Both methods honor your cutoff and warn if it includes tuning draws. Leave at least one draw per chain. Before pooling results, compare link frequencies and parameter traces across chains to check for poor mixing.
+
+### Match one record to several rows
+
+Suppose a company reports 30 employees across two establishments. Create two A rows with the same group label and repeat the company total. Compare that total **once** with the sum of the two proposed B counts. Here the measurement error has a fixed standard deviation of one employee.
+
+```python
+@njit
+def company_loglik(a_rows, b_rows, theta, data):
+    totals, counts = data
+    return normal_logpdf(totals[a_rows[0]], counts[b_rows].sum(), 1.0)
+
+@njit
+def fixed_prior(theta):
+    return 0.0
+
+totals = np.array([30.0, 30.0])
+counts = np.array([20.0, 10.0, 50.0])
+companies = link(
+    company_loglik, fixed_prior, (totals, counts), n_a=2, n_b=3,
+    theta0=[], n_iter=500, groups=[7, 7], seed=7,
+)
+pairs = np.sort(companies.links[:, companies.burn_in:, :2], axis=-1)
+print(np.all(pairs == [0, 1], axis=-1).mean())
+```
+
+The last line estimates the probability that B rows 0 and 1 belong to the company, in either order. The total alone cannot distinguish which copy gets which establishment. If the copies also carry individual names, score each name against its own partner and add the company term once. With `within_group_swaps=True`, the sampler can exchange the two partners while preserving the total.
+
+### Restrict the possible matches
+
+For example, `candidates=[[1, 3], [0], [2]]` allows A row 0 to match B row 1 or 3, row 1 to match B row 0, and row 2 to match B row 2. Each list must be nonempty and include any fixed partner for that row. Repeated indices count once. If the lists and known links leave no way to assign distinct B rows to all A rows, `link` raises `ValueError`.
+
+Some restrictions leave no free partner and no legal pair swap. The sampler can also rotate partners among several rows in a cycle, provided every new match is allowed.
+
+**An excluded pair has zero posterior probability.** Before restricting a large run, check how often your rule retains the true partner on labeled examples.
+
+**`trigram_candidates(values_a, values_b, top_k=10, *, known_links=None, groups=None) → list[list[int]]`** builds candidate lists from text. Pass one string per row. The function lowercases text, collapses whitespace and ranks eligible B rows by the Dice similarity of their sets of overlapping three-character strings.
+
+```python
+from linkage.preprocessing import trigram_candidates
+
+allowed = trigram_candidates(["Bank", "School"], ["SCHOOL", "Bank", "BANK"], top_k=1)
+print(allowed)  # [[1, 2], [0]]
+```
+
+The helper keeps ties at the cutoff. If fewer than `top_k` eligible rows have positive similarity, it keeps all eligible rows. Fixed partners are reserved, and unknown rows in the same group share the union of their lists. Choose a positive integer for `top_k`. The returned lists are sorted by B index. Pass them as `candidates=allowed` to `link` with the same `known_links` and `groups`.
+
+### Supply optional model functions
+
+By default, the sampler scores each candidate separately with `loglik` and updates each parameter by univariate slice sampling. You can replace either step independently.
+
+**`score_row(a_rows, b_rows, pos, candidates, theta, data, out) → None`** scores a batch of possible partners for `a_rows[pos]`. For each `k`, write the full group log likelihood to `out[k]` as if `b_rows[pos]` had been replaced by `candidates[k]`. Only modify `out`. Each score must agree with `loglik` for that assignment. The sampler may split candidates across threads, so each score must be independent of batch size and order. When the files have equal sizes, the sampler uses `loglik` for exchanges and skips `score_row`.
+
+For the company model, sum the employee counts of the other establishments once per batch.
+
+```python
+@njit
+def score_row(a_rows, b_rows, pos, candidates, theta, data, out):
+    totals, counts = data
+    other = counts[b_rows].sum() - counts[b_rows[pos]]
+    total = totals[a_rows[0]]
+    for k, b_index in enumerate(candidates):
+        out[k] = normal_logpdf(total, other + counts[b_index], 1.0)
+```
+
+**`update_params(theta, links, groups, data) → boolean array`** runs once per iteration after the link updates. Sample from the conditional distribution implied by your model. Update `theta` in place and return a Boolean vector of the same length, with `True` for each entry you updated. The sampler then slice-samples every entry marked `False`. Here `links[a]` is the current B partner and `groups[a]` is the group index, renumbered consecutively from zero.
+
+For the offset example, the conditional distribution of the offset is normal. With `n` matched pairs, its variance is `1 / (n + 1)` and its mean is the sum of the differences divided by `n + 1`. The extra one comes from the standard normal prior.
+
+```python
+@njit
+def update_params(theta, links, groups, data):
+    a, b = data
+    variance = 1.0 / (len(links) + 1)
+    mean = (a - b[links]).sum() * variance
+    theta[0] = np.random.normal(mean, np.sqrt(variance))
+    return np.array([True])
+```
+
+Pass `score_row=score_row` to the company example or `update_params=update_params` to the offset example. For a model that uses both, see [the ONS model](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/gov_orgs_ons_model.py).
+
+### Prepare model inputs
+
+Import these functions from `linkage.preprocessing` and call them before fitting. The encoders return one array per file. The comparison functions return a dense matrix of shape `(n_a, n_b)`, indexed by `[a, b]`. A candidate restriction in `link` does not reduce the size of these matrices.
+
+| Function | Inputs and return value |
+| --- | --- |
+| `encode_categories(values_a, values_b)` | One hashable label per row. Returns integer codes shared across files in order of first appearance. Missing labels get `-1`. Check both codes are nonnegative before testing agreement or indexing. An empty string is a valid label. |
+| `encode_sets(values_a, values_b)` | One collection of sortable labels per row. Returns dense Boolean membership matrices with columns in the sorted union of labels. Repeats count once. Use an empty collection for known absence. Missing collections and labels are invalid. |
+| `haversine_distance(coords_a, coords_b)` | One `(latitude, longitude)` pair per row in degrees. Returns great-circle distances in kilometers. A missing coordinate yields `NaN` for every pair involving that row. Handle these values before returning a log score. |
+| `edit_similarity(values_a, values_b)` | Returns one minus the optimal string alignment distance divided by the longer length. Insertions, deletions, substitutions and adjacent swaps each cost one edit. |
+| `jaro_winkler_similarity(values_a, values_b)` | Returns Jaro scores with a bonus for up to four matching initial characters when the score exceeds 0.7. |
+| `token_set_similarity(values_a, values_b)` | Splits on punctuation and whitespace and ignores word order and repetition. A nonempty set of words scores 1 against any set containing it. Text without letters or digits scores 0. |
+
+The three text comparisons take one string per row, preserve case and return scores from 0 to 1. An empty string scores zero against any string. Spaces and punctuation count in the two whole-string comparisons.
+
+### Evaluate log probabilities and densities
+
+Import these functions from `linkage.distributions`. Each returns one natural log probability (`logpmf`) or log density (`logpdf`), including the normalizing constant. You can call them directly from an `@njit` likelihood or prior. Use finite parameters and reject invalid proposals in `log_prior` before calling a helper. Probability vectors must be nonnegative and sum to one.
+
+| Function | What it scores |
+| --- | --- |
+| `bernoulli_logpmf(event, p)` | A Boolean outcome with probability `p` of being true. |
+| `binomial_logpmf(k, n, p)` | Exactly `k` successes in `n` independent trials with success probability `p`. |
+| `categorical_logpmf(k, probs)` | A single zero-based level `k` with probability `probs[k]`. |
+| `multinomial_logpmf(counts, probs)` | Counts from independent trials, one count per level in the same order as `probs`. |
+| `poisson_logpmf(k, rate)` | A count `k` with nonnegative expected count `rate`. |
+| `normal_logpdf(x, mean, sd)` | A measurement `x` with mean `mean` and positive standard deviation `sd`. |
+| `beta_logpdf(x, alpha, beta)` | A score in [0, 1] with two positive shape parameters. The density can be infinite at either endpoint. |
+| `zero_one_inflated_beta_logpdf(x, alpha, beta, p_zero, p_one)` | Exact zeros and ones with probabilities `p_zero` and `p_one`, and a beta density for the remaining mass. The two probabilities must sum to at most one. |
+| `dirichlet_logpdf(x, alpha)` | A vector of at least two strictly positive probabilities with one positive concentration per entry. |
+| `gamma_logpdf(x, shape, rate)` | A nonnegative value with positive shape and rate. The mean is `shape / rate`. The density is infinite at zero when `shape < 1`. |
+| `inverse_gamma_logpdf(x, shape, scale)` | A positive value with positive shape and scale. Its reciprocal has a gamma distribution with the same shape and rate equal to `scale`. |

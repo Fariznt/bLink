@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bblink"
 version = "0.2.0"
-description = "High-performance Bayesian MCMC engine for two-file record linkage with custom multi-signal likelihoods"
+description = "High-performance Bayesian record linkage for two files, with matching models you write in Python"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "numba>=0.59"]
 
