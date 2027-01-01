@@ -45,19 +45,19 @@ class _Chain(ct.Structure):
           ("candidate_workers", ct.c_int), ("group_workers", ct.c_int), ("group_scores", ct.c_void_p)]
 
 
-_spec = find_spec("linkage._sampler")
+_spec = find_spec("._sampler", __package__)
 if _spec is None:
-    raise ImportError("Missing C sampler. Build the package with python -m pip install -e .")
+    raise ImportError("Missing C sampler. Reinstall bblink or build the source checkout with pip install -e .")
 # CDLL releases the GIL until run_chain returns, including during model calls.
 _lib = ct.CDLL(_spec.origin)
 try:
     if _lib.chain_size() != ct.sizeof(_Chain):
-        raise ImportError("C sampler layout mismatch. Rebuild with python -m pip install -e .")
+        raise ImportError("C sampler layout mismatch. Reinstall bblink or rebuild the source checkout.")
     OPENMP = _lib.openmp_version()
     if not OPENMP:
-        raise ImportError("Rebuild the linkage sampler with OpenMP enabled.")
+        raise ImportError("Rebuild the bblink sampler with OpenMP enabled.")
 except AttributeError as exc:
-    raise ImportError("Outdated C sampler. Rebuild with python -m pip install -e .") from exc
+    raise ImportError("Outdated C sampler. Reinstall bblink or rebuild the source checkout.") from exc
 
 # Minimum chunk size when splitting a row. See profiling/candidate_cutoff.py.
 MIN_CANDIDATES_PER_WORKER = 32

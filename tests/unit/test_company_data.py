@@ -8,7 +8,7 @@ import numpy as np
 
 from examples.gov_orgs_ons_model import load_data
 from examples.prepare_data import DATA, SOURCE, read_names, write_ons, write_synthetic
-from linkage.preprocessing import trigram_candidates
+from bblink.preprocessing import trigram_candidates
 
 
 class CompanyDataTest(unittest.TestCase):

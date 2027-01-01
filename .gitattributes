@@ -1,0 +1,2 @@
+# The examples reproduce the original CSVs byte for byte on every platform.
+*.csv -text

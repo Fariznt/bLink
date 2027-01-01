@@ -19,7 +19,7 @@ def main():
     import numpy as np
     from numba import njit
     from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
-    from linkage import _bindings
+    from bblink import _bindings
     from .profile_engine import profile_chain_runs
     from .workloads import ONS_NAME_START
 

@@ -1,3 +1,5 @@
+Dev note: This README is AI-generated and unreviewed
+
 # R record linkage prototype
 
 [checkAlgoMult.r](checkAlgoMult.r) links establishments using institution names,
@@ -56,5 +58,5 @@ with one employment count per record. It writes to `checkAlgo_runs/`.
 Git ignores new runs, logs and standalone plots. Keep runs 010 and 011
 intact so the tests always compare against the same data.
 
-The [original snapshot](https://github.com/Fariznt/MultiSignalRL-R/tree/cbb29955fe66788011263ddedc9c959c435136e8/research-prototype-files)
+The [original snapshot](https://github.com/Fariznt/bblink/tree/cbb29955fe66788011263ddedc9c959c435136e8/research-prototype-files)
 includes earlier experiments, logs, plots and the ONS workbook.

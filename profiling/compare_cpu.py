@@ -69,7 +69,7 @@ def main():
     args = parser.parse_args()
     labels = (args.before, args.after)
     roots = (args.baseline.resolve(), ROOT)
-    if roots[0] == ROOT or not (roots[0] / "linkage/_sampler.c").is_file():
+    if roots[0] == ROOT or not (roots[0] / "bblink/_sampler.c").is_file():
         parser.error("provide a separate sampler checkout")
     if args.before == args.after or any(Path(k).name != k or k in ("", "..") for k in labels):
         parser.error("provide two distinct directory names")

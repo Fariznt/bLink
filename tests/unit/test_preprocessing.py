@@ -5,8 +5,8 @@ import unittest
 import numpy as np
 from numba import njit
 
-from linkage import link
-from linkage.preprocessing import (
+from bblink import link
+from bblink.preprocessing import (
     edit_similarity, encode_categories, encode_sets, haversine_distance,
     jaro_winkler_similarity, token_set_similarity, trigram_candidates,
 )

@@ -1,6 +1,6 @@
 """Combine cached ONS batch scoring with custom parameter updates."""
 
-from linkage import link
+from bblink import link
 
 if __package__:
     from . import gov_orgs_ons_model as model

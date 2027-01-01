@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 
 from examples.gov_orgs_ons_model import log_prior, loglik, score_row, score_row_cached, update_params
-from linkage import link
+from bblink import link
 
 
 class ModelTest(unittest.TestCase):

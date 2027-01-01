@@ -9,8 +9,8 @@ from time import perf_counter_ns
 import numpy as np
 
 from examples import gov_orgs_ons_model as ons, synthetic_simple as synthetic
-from linkage import _bindings, link
-from linkage.preprocessing import trigram_candidates
+from bblink import _bindings, link
+from bblink.preprocessing import trigram_candidates
 from profiling.workloads import LARGE, SYNTHETIC
 
 

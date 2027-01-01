@@ -7,7 +7,7 @@ import unittest
 
 from numba import njit
 
-from linkage import link
+from bblink import _bindings, link
 from profiling.profile_engine import profile_chain_runs
 from tests.unit.test_bindings import batch, incomplete, problem, raising, update
 from tests.unit.test_engine import flat_prior
@@ -29,10 +29,11 @@ def fail_second_chunk(rows, partners, pos, candidates, theta, data, out):
 
 
 class CandidateThreadsTest(unittest.TestCase):
+    @unittest.skipIf(_bindings.OPENMP < 200805, "OMP_THREAD_LIMIT requires OpenMP 3.0")
     def test_runtime_thread_limit(self):
         # OpenMP reads the environment at startup, so use a fresh process.
         code = """
-from linkage import link
+from bblink import link
 from tests.unit.test_bindings import batch, problem
 link(**problem(132), score_row=batch, n_threads=8)
 """

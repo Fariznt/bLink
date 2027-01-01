@@ -1,6 +1,6 @@
 """Score ONS candidates with cached state contributions and slice all parameters."""
 
-from linkage import link
+from bblink import link
 
 if __package__:
     from . import gov_orgs_ons_model as model

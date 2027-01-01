@@ -1,14 +1,48 @@
 [build-system]
-requires = ["setuptools>=68", "numpy>=2.0"]
+requires = ["setuptools>=77", "numpy>=2.1,<3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "bblink"
-version = "0.2.0"
+version = "1.0.0"
 description = "High-performance Bayesian record linkage for two files, with matching models you write in Python"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "licenses/*"]
+classifiers = [
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: C",
+    "Topic :: Scientific/Engineering",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "numba>=0.59"]
 
+[project.urls]
+Repository = "https://github.com/Fariznt/bblink"
+Issues = "https://github.com/Fariznt/bblink/issues"
+Examples = "https://github.com/Fariznt/bblink/tree/main/examples"
+
 [tool.setuptools]
-packages = ["linkage"]
+include-package-data = false
+packages = ["bblink"]
+
+[tool.cibuildwheel]
+build = "cp31[0-5]-*"
+skip = "*-musllinux*"
+test-command = "python {project}/tests/check_wheel.py"
+test-environment = { PIP_ONLY_BINARY = ":all:" }
+
+# Use the native interpreter that built the wheel, including on Windows ARM64.
+# Only copy test inputs so the checkout cannot shadow the installed package.
+[[tool.cibuildwheel.overrides]]
+select = "cp312-*"
+test-sources = ["README.md", "tests", "examples", "profiling", "research-prototype-files"]
+test-environment = { PIP_ONLY_BINARY = ":all:", PYTHONUTF8 = "1", OMP_WAIT_POLICY = "PASSIVE" }
+test-command = [
+    "python tests/check_wheel.py",
+    "python -m unittest discover -s tests/unit -v",
+    "python -m unittest discover -s tests/integration -v",
+]

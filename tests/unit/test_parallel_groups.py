@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 from numba import njit
 
-from linkage import link
+from bblink import _bindings, link
 from profiling.profile_engine import profile_chain_runs
 from tests.unit.test_bindings import batch, likelihood, prior, update
 from tests.unit.test_engine import binary_likelihood, binary_prior, flat_prior
@@ -113,6 +113,7 @@ class GroupThreadsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "log posterior"):
             link(**dict(args, loglik=invalid_last_group))
 
+    @unittest.skipIf(_bindings.OPENMP < 200805, "OMP_THREAD_LIMIT requires OpenMP 3.0")
     def test_runtime_thread_limit(self):
         code = """
 from tests.unit.test_parallel_groups import problem, link

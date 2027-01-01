@@ -83,8 +83,8 @@ def metadata(root=ROOT):
         cpu = next((line.split(":", 1)[1].strip() for line in info.read_text().splitlines()
                     if line.startswith("model name")), cpu)
     # A callback can change independently of both the sampler and the input CSV.
-    sources = [root / "setup.py", root / "linkage/_sampler.c"]
-    for folder in ("linkage", "profiling", "examples"):
+    sources = [root / "setup.py", root / "bblink/_sampler.c"]
+    for folder in ("bblink", "profiling", "examples"):
         sources.extend(sorted((root / folder).glob("*.py")))
     return {
         "utc": datetime.now(timezone.utc).isoformat(), "commit": git("rev-parse", "HEAD"),

@@ -1,7 +1,7 @@
 """Combine trigram restriction, batched scoring and custom parameter updates."""
 
-from linkage import link
-from linkage.preprocessing import trigram_candidates
+from bblink import link
+from bblink.preprocessing import trigram_candidates
 
 if __package__:
     from . import gov_orgs_ons_model as model

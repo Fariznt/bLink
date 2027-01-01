@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from linkage.distributions import bernoulli_logpmf, beta_logpdf, normal_logpdf
-from linkage.preprocessing import token_set_similarity
+from bblink.distributions import bernoulli_logpmf, beta_logpdf, normal_logpdf
+from bblink.preprocessing import token_set_similarity
 
 DATA = Path(__file__).parent / "data" / "gov_orgs_ons.csv"
 THETA0 = np.concatenate(([1.3, 4.7, 0.2, 1.0, 1.0], np.full(100, 0.7)))

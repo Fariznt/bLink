@@ -331,8 +331,9 @@ static Error score_groups(Chain *c, double *out) {
         int team = omp_get_num_threads();
         if (omp_get_thread_num() == 0) actual = team;
         if (team == c->group_workers) {
+            Index g;  /* MSVC OpenMP requires a predeclared loop variable. */
             #pragma omp for schedule(static) nowait
-            for (Index g = 0; g < c->ngroups; ++g)
+            for (g = 0; g < c->ngroups; ++g)
                 failed |= likelihood(c, g, &c->group_scores[g]) != NULL;
         }
     }

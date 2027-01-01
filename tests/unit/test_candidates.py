@@ -6,8 +6,8 @@ import unittest
 import numpy as np
 from numba import njit
 
-from linkage import link
-from linkage._candidates import candidate_rows
+from bblink import link
+from bblink._candidates import candidate_rows
 from tests.unit.test_engine import flat_prior, group_score, neutral
 
 

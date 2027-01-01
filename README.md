@@ -17,27 +17,58 @@ To estimate how likely each match is, bblink samples possible assignments using 
 
 ## Quickstart
 
-### Install from source
-
-You need Python 3.10 or newer, Python development headers and a C compiler with OpenMP support, such as GCC on Linux. On macOS, Apple Clang also needs the LLVM OpenMP runtime (`libomp`).
+### Install
 
 ```bash
-git clone https://github.com/Fariznt/MultiSignalRL-R.git
-cd MultiSignalRL-R
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
+python -m pip install bblink
+```
+
+### Match two small files
+
+This example runs with just the installed package. File A has two measurements. File B has three, in a different order. Assume the measurements of a matching pair differ by normally distributed noise with a standard deviation of one.
+
+```python
+import numpy as np
+from numba import njit
+from bblink import link, distributions, preprocessing
+
+@njit
+def loglik(a_rows, b_rows, theta, data):
+    a, b = data
+    return distributions.normal_logpdf(a[a_rows[0]], b[b_rows[0]], 1.0)
+
+@njit
+def log_prior(theta):
+    return 0.0  # No unknown model parameters.
+
+a = np.array([10., 30.])
+b = np.array([31., 9., 60.])
+result = link(loglik, log_prior, data=(a, b), n_a=len(a), n_b=len(b),
+              theta0=[], n_iter=200, seed=7)
+matches, probabilities = result.best_links()
+print(matches.tolist())  # [1, 0]
+```
+
+The first row in A matched the second row in B. The last B row was unused. For text fields, see [preprocessing](#prepare-model-inputs).
+
+### Get the larger examples
+
+The ONS examples below use files in the [repository](https://github.com/Fariznt/bblink/tree/main/examples). After installing bblink, run the following commands to get them. Running inside the examples directory keeps the source package from shadowing the installed wheel.
+
+```bash
+git clone https://github.com/Fariznt/bblink.git
+cd bblink/examples
 ```
 
 ### Link companies to establishments (example)
 
-The [base example](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/gov_orgs_ons.py) uses real organization names from the UK Office for National Statistics (ONS) with simulated spelling errors, company groups and employment reports. The goal is to match 240 rows from 107 companies in file A to their establishments among 1,200 records in file B. We know 200 links and hold back 40 to check the predictions.
+The [base example](https://github.com/Fariznt/bblink/blob/main/examples/gov_orgs_ons.py) uses real organization names from the UK Office for National Statistics (ONS) with simulated spelling errors, company groups and employment reports. The goal is to match 240 rows from 107 companies in file A to their establishments among 1,200 records in file B. We know 200 links and hold back 40 to check the predictions.
 
-Run this from the repository root so Python can import the example model.
+Run this block from the cloned `examples` directory.
 
 ```python
-from linkage import link
-from examples import gov_orgs_ons_model as ons
+from bblink import link
+import gov_orgs_ons_model as ons
 
 # Load both files and prepare the comparisons the model will use.
 # Keep the 40 hidden answers (truth) out of link(). We'll check them afterward.
@@ -79,13 +110,13 @@ See the [full ONS example](#full-ons-example) for the model and optimizations, o
 
 ### Development
 
-I generalized a [model-specific R prototype](https://github.com/Fariznt/MultiSignalRL-R/blob/main/research-prototype-files/checkAlgoMult.r) from [Roee Gutman](https://vivo.brown.edu/display/rg5) into a record linkage engine, profiling each iteration to inform successive optimizations. The [resulting optimizations](#performance-and-benchmarks) made sampling **903× faster** on the ONS workload.
+I generalized a [model-specific R prototype](https://github.com/Fariznt/bblink/blob/main/research-prototype-files/checkAlgoMult.r) from [Roee Gutman](https://vivo.brown.edu/display/rg5) into a record linkage engine, profiling each iteration to inform successive optimizations. The [resulting optimizations](#performance-and-benchmarks) made sampling **903× faster** on the ONS workload.
 
 ### A Python model inside a C sampler
 
 <picture>
-  <source type="image/svg+xml" srcset="assets/architecture.svg">
-  <img src="https://raw.githubusercontent.com/Fariznt/MultiSignalRL-R/main/assets/architecture.svg" alt="You define the model and pass data and settings from Python. Numba compiles your functions so the C sampler can call them directly as it updates links and parameters. It returns the samples to Python.">
+  <source type="image/svg+xml" srcset="https://raw.githubusercontent.com/Fariznt/bblink/main/assets/architecture.svg">
+  <img src="https://raw.githubusercontent.com/Fariznt/bblink/main/assets/architecture.svg" alt="You define the model and pass data and settings from Python. Numba compiles your functions so the C sampler can call them directly as it updates links and parameters. It returns the samples to Python.">
 </picture>
 
 You write a log likelihood and a log prior in Python and decorate both with `@njit`. Numba compiles them to machine code. When you call `link()`, bblink uses `ctypes` to pass the data and function pointers to the C sampler. The sampler can then score millions of candidates without calling back into the Python interpreter.
@@ -121,7 +152,7 @@ The table data above is from matching all eligible candidates. With the optional
 
 The R prototype recovered **38/40** hidden matches and bblink recovered **39/40**. I measured sampling time on an AMD Ryzen 9 8945HS after warm-up, using one run for R and the median of three runs at each optimization stage for bblink. Including model compilation, the first eight-thread run of one unrestricted chain took **7.83 s**.
 
-The **26.48×** speedup in the first row includes both the [move to C](#a-python-model-inside-a-c-sampler) and the elimination of nested sampling. The R prototype spent [64% of its profiled runtime](https://github.com/Fariznt/MultiSignalRL-R/blob/main/profiling/summary.md#ons-profiles--seconds-per-call--1-chain--10-sweeps) refitting a Bayesian regression in Stan at every iteration. I used slice sampling to update the two name-similarity parameters directly within the existing chain.
+The **26.48×** speedup in the first row includes both the [move to C](#a-python-model-inside-a-c-sampler) and the elimination of nested sampling. The R prototype spent [64% of its profiled runtime](https://github.com/Fariznt/bblink/blob/main/profiling/summary.md#ons-profiles--seconds-per-call--1-chain--10-sweeps) refitting a Bayesian regression in Stan at every iteration. I used slice sampling to update the two name-similarity parameters directly within the existing chain.
 
 ### Algorithmic optimizations
 
@@ -137,7 +168,7 @@ Within-chain parallelism alone reduced runtime from **14.64 s to 3.17 s (4.62×)
 
 For both chain counts, the one-thread and eight-thread runs with the same seed produced byte-identical arrays of sampled links and parameters.
 
-See the [profiling summary](https://github.com/Fariznt/MultiSignalRL-R/blob/main/profiling/summary.md#full-ons-runs) for individual timings, run settings and sampling diagnostics. The [R prototype guide](https://github.com/Fariznt/MultiSignalRL-R/tree/main/research-prototype-files) explains how to compare Python’s link recovery with the two [saved R runs](https://github.com/Fariznt/MultiSignalRL-R/tree/main/research-prototype-files/checkAlgoMult_runs).
+See the [profiling summary](https://github.com/Fariznt/bblink/blob/main/profiling/summary.md#full-ons-runs) for individual timings, run settings and sampling diagnostics. The [R prototype guide](https://github.com/Fariznt/bblink/tree/main/research-prototype-files) explains how to compare Python’s link recovery with the two [saved R runs](https://github.com/Fariznt/bblink/tree/main/research-prototype-files/checkAlgoMult_runs).
 
 ## Limitations and future work
 
@@ -154,9 +185,9 @@ Each **draw** is one sampled assignment of every row of A to a distinct row of B
 
 ### Full ONS example
 
-Here’s the [ONS model](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/gov_orgs_ons_all.py) from scratch, with candidate restriction, batch scoring and custom parameter updates to exercise most of the package's functionality. We run four chains on eight threads. The only file you need beyond the installed package to run this is the [example CSV](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/data/gov_orgs_ons.csv).
+Here’s the [ONS model](https://github.com/Fariznt/bblink/blob/main/examples/gov_orgs_ons_all.py) from scratch, with candidate restriction, batch scoring and custom parameter updates to exercise most of the package's functionality. We run four chains on eight threads. The only file you need beyond the installed package to run this is the [example CSV](https://github.com/Fariznt/bblink/blob/main/examples/data/gov_orgs_ons.csv).
 
-Run the blocks in order from the repository root. For a smaller starting point, skip to [Write a likelihood and a prior](#write-a-likelihood-and-a-prior).
+Run the blocks in order from the cloned `examples` directory. For a smaller starting point, skip to [Write a likelihood and a prior](#write-a-likelihood-and-a-prior).
 
 #### 1. Prepare the two files
 
@@ -169,11 +200,11 @@ from math import exp, inf, log, sqrt
 import numpy as np
 from numba import njit
 
-from linkage import link
-from linkage.distributions import bernoulli_logpmf, beta_logpdf, normal_logpdf
-from linkage.preprocessing import token_set_similarity, trigram_candidates
+from bblink import link
+from bblink.distributions import bernoulli_logpmf, beta_logpdf, normal_logpdf
+from bblink.preprocessing import token_set_similarity, trigram_candidates
 
-with open("examples/data/gov_orgs_ons.csv", encoding="utf-8", newline="") as source:
+with open("data/gov_orgs_ons.csv", encoding="utf-8", newline="") as source:
     rows = list(csv.DictReader(source))
 
 a = [row for row in rows if row["file"] == "A"]
@@ -415,8 +446,8 @@ Suppose two files measure the same quantity, but one instrument has an unknown o
 ```python
 import numpy as np
 from numba import njit
-from linkage import link
-from linkage.distributions import normal_logpdf
+from bblink import link
+from bblink.distributions import normal_logpdf
 
 @njit
 def loglik(a_rows, b_rows, theta, data):
@@ -544,7 +575,7 @@ Some restrictions leave no free partner and no legal pair swap. The sampler can 
 **`trigram_candidates(values_a, values_b, top_k=10, *, known_links=None, groups=None) → list[list[int]]`** builds candidate lists from text. Pass one string per row. The function lowercases text, collapses whitespace and ranks eligible B rows by the Dice similarity of their sets of overlapping three-character strings.
 
 ```python
-from linkage.preprocessing import trigram_candidates
+from bblink.preprocessing import trigram_candidates
 
 allowed = trigram_candidates(["Bank", "School"], ["SCHOOL", "Bank", "BANK"], top_k=1)
 print(allowed)  # [[1, 2], [0]]
@@ -584,11 +615,11 @@ def update_params(theta, links, groups, data):
     return np.array([True])
 ```
 
-Pass `score_row=score_row` to the company example or `update_params=update_params` to the offset example. For a model that uses both, see [the ONS model](https://github.com/Fariznt/MultiSignalRL-R/blob/main/examples/gov_orgs_ons_model.py).
+Pass `score_row=score_row` to the company example or `update_params=update_params` to the offset example. For a model that uses both, see [the ONS model](https://github.com/Fariznt/bblink/blob/main/examples/gov_orgs_ons_model.py).
 
 ### Prepare model inputs
 
-Import these functions from `linkage.preprocessing` and call them before fitting. The encoders return one array per file. The comparison functions return a dense matrix of shape `(n_a, n_b)`, indexed by `[a, b]`. A candidate restriction in `link` does not reduce the size of these matrices.
+Import these functions from `bblink.preprocessing` and call them before fitting. The encoders return one array per file. The comparison functions return a dense matrix of shape `(n_a, n_b)`, indexed by `[a, b]`. A candidate restriction in `link` does not reduce the size of these matrices.
 
 | Function | Inputs and return value |
 | --- | --- |
@@ -603,7 +634,7 @@ The three text comparisons take one string per row, preserve case and return sco
 
 ### Evaluate log probabilities and densities
 
-Import these functions from `linkage.distributions`. Each returns one natural log probability (`logpmf`) or log density (`logpdf`), including the normalizing constant. You can call them directly from an `@njit` likelihood or prior. Use finite parameters and reject invalid proposals in `log_prior` before calling a helper. Probability vectors must be nonnegative and sum to one.
+Import these functions from `bblink.distributions`. Each returns one natural log probability (`logpmf`) or log density (`logpdf`), including the normalizing constant. You can call them directly from an `@njit` likelihood or prior. Use finite parameters and reject invalid proposals in `log_prior` before calling a helper. Probability vectors must be nonnegative and sum to one.
 
 | Function | What it scores |
 | --- | --- |
@@ -618,3 +649,10 @@ Import these functions from `linkage.distributions`. Each returns one natural lo
 | `dirichlet_logpdf(x, alpha)` | A vector of at least two strictly positive probabilities with one positive concentration per entry. |
 | `gamma_logpdf(x, shape, rate)` | A nonnegative value with positive shape and rate. The mean is `shape / rate`. The density is infinite at zero when `shape < 1`. |
 | `inverse_gamma_logpdf(x, shape, scale)` | A positive value with positive shape and scale. Its reciprocal has a gamma distribution with the same shape and rate equal to `scale`. |
+
+
+## Building from source
+
+For development, clone the repository and run `python -m pip install -e .` from its root in a virtual environment. This builds the sampler in place. Use GCC with OpenMP on Linux or Visual Studio C++ Build Tools on Windows. On macOS, install the Xcode command line tools and run `brew install libomp`, then `OPENMP_PREFIX="$(brew --prefix libomp)" python -m pip install -e .`.
+
+See the [test instructions](https://github.com/Fariznt/bblink/blob/main/tests/README.md) for the unit, integration and reference suites.

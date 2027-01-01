@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 from examples import gov_orgs_ons_model as model
-from linkage import link
+from bblink import link
 
 RUNS = Path(__file__).resolve().parents[2] / "research-prototype-files" / "checkAlgoMult_runs"
 

@@ -1,6 +1,6 @@
 """Run four independent chains on 256 noisy measurements and 1,024 partners."""
 
-from linkage import link
+from bblink import link
 
 if __package__:
     from .synthetic_simple import DATA, load_data, loglik, log_prior

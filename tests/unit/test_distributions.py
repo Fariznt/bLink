@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from numba import njit
 
-from linkage import distributions as d, link
+from bblink import distributions as d, link
 
 
 class DistributionsTest(unittest.TestCase):

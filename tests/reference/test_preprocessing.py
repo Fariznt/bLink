@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from linkage.preprocessing import (
+from bblink.preprocessing import (
     edit_similarity, encode_categories, encode_sets, haversine_distance,
     jaro_winkler_similarity,
 )

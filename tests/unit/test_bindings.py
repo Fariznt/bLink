@@ -8,7 +8,7 @@ from unittest.mock import patch
 from numba import njit
 import numpy as np
 
-from linkage import _bindings, link
+from bblink import _bindings, link
 from profiling.profile_engine import profile_chain_runs
 from tests.unit.test_engine import binary_prior, flat_prior, neutral
 
@@ -152,7 +152,7 @@ class BindingsTest(unittest.TestCase):
 
         with patch.object(_bindings.Sampler, "run", run):
             link(**dict(problem(), n_chains=4, n_threads=2))
-        with patch("linkage.engine.ThreadPoolExecutor", side_effect=AssertionError):
+        with patch("bblink.engine.ThreadPoolExecutor", side_effect=AssertionError):
             link(**problem())
             link(**dict(problem(), n_chains=1, n_threads=8))
 

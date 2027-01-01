@@ -10,7 +10,7 @@ import warnings
 import numpy as np
 from numba import njit
 
-from linkage import LinkResult, link
+from bblink import LinkResult, link
 
 
 @njit

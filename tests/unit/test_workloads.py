@@ -13,7 +13,7 @@ from examples import gov_orgs_ons, gov_orgs_ons_score_row, gov_orgs_ons_update_p
 from examples import gov_orgs_ons_all, gov_orgs_ons_restriction, gov_orgs_ons_sr_up
 from examples import gov_orgs_ons_cached, gov_orgs_ons_cached_updates, gov_orgs_ons_cached_all
 from examples import gov_orgs_ons_model as model
-from linkage import LinkResult
+from bblink import LinkResult
 from profiling.benchmark import arguments
 from profiling.run_link import grade, inputs
 from profiling.workloads import CACHED_ALL, LARGE, R_WORKLOAD, SYNTHETIC, prepare

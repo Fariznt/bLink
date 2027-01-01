@@ -42,7 +42,7 @@ def encode_categories(
 
     Examples
     --------
-    >>> from linkage.preprocessing import encode_categories
+    >>> from bblink.preprocessing import encode_categories
     >>> a, b = encode_categories(["nurse", None, "cook"], ["cook", "pilot"])
     >>> a.tolist(), b.tolist()
     ([0, -1, 1], [1, 2])
@@ -82,7 +82,7 @@ def encode_sets(
 
     Examples
     --------
-    >>> from linkage.preprocessing import encode_sets
+    >>> from bblink.preprocessing import encode_sets
     >>> a, b = encode_sets([["NY", "NJ"], []], [["CA", "NY"]])
     >>> a.tolist(), b.tolist()  # columns CA, NJ, NY
     ([[False, True, True], [False, False, False]], [[True, False, True]])
@@ -142,7 +142,7 @@ def haversine_distance(coords_a: ArrayLike, coords_b: ArrayLike) -> np.ndarray:
 
     Examples
     --------
-    >>> from linkage.preprocessing import haversine_distance
+    >>> from bblink.preprocessing import haversine_distance
     >>> haversine_distance([[0, 0]], [[0, 0], [0, 1]]).round(2).tolist()
     [[0.0, 111.19]]
     """
@@ -261,7 +261,7 @@ def edit_similarity(values_a: Sequence[str], values_b: Sequence[str]) -> np.ndar
 
     Examples
     --------
-    >>> from linkage.preprocessing import edit_similarity
+    >>> from bblink.preprocessing import edit_similarity
     >>> edit_similarity(["Bank"], ["Bank", "Bakn"]).tolist()
     [[1.0, 0.75]]
     """
@@ -285,7 +285,7 @@ def jaro_winkler_similarity(values_a: Sequence[str], values_b: Sequence[str]) ->
 
     Examples
     --------
-    >>> from linkage.preprocessing import jaro_winkler_similarity
+    >>> from bblink.preprocessing import jaro_winkler_similarity
     >>> jaro_winkler_similarity(["MARTHA"], ["MARHTA"]).round(4).tolist()
     [[0.9611]]
     """
@@ -378,7 +378,7 @@ def token_set_similarity(values_a: Sequence[str], values_b: Sequence[str]) -> np
 
     Examples
     --------
-    >>> from linkage.preprocessing import token_set_similarity
+    >>> from bblink.preprocessing import token_set_similarity
     >>> token_set_similarity(["River Bank"], ["Bank, River", "XYZ"]).tolist()
     [[1.0, 0.0]]
     """
@@ -446,7 +446,7 @@ def trigram_candidates(values_a: Sequence[str], values_b: Sequence[str], top_k: 
 
     Examples
     --------
-    >>> from linkage.preprocessing import trigram_candidates
+    >>> from bblink.preprocessing import trigram_candidates
     >>> trigram_candidates(["Bank", "School"], ["SCHOOL", "Bank", "BANK"], top_k=1)
     [[1, 2], [0]]
     """

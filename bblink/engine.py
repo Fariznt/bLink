@@ -396,7 +396,7 @@ def link(loglik: Callable[..., float], log_prior: Callable[..., float],
 
     >>> import numpy as np
     >>> from numba import njit
-    >>> from linkage import link
+    >>> from bblink import link
     >>> @njit
     ... def loglik(a_rows, b_rows, theta, data):
     ...     totals, counts = data

@@ -6,8 +6,8 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
-from linkage import link
-from linkage.distributions import normal_logpdf
+from bblink import link
+from bblink.distributions import normal_logpdf
 
 DATA = Path(__file__).parent / "data" / "synthetic_simple.csv"
 

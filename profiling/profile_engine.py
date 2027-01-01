@@ -2,7 +2,7 @@
 
 from time import perf_counter
 
-from linkage import _bindings, link
+from bblink import _bindings, link
 
 
 def profile_chain_runs(kwargs, ons):
