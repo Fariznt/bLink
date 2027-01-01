@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE", "licenses/*"]
 classifiers = [
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: C",
+    "Programming Language :: C",
     "Topic :: Scientific/Engineering",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: MacOS",

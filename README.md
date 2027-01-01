@@ -30,7 +30,7 @@ This example runs with just the installed package. File A has two measurements. 
 ```python
 import numpy as np
 from numba import njit
-from bblink import link, distributions, preprocessing
+from bblink import link, distributions
 
 @njit
 def loglik(a_rows, b_rows, theta, data):
@@ -49,62 +49,7 @@ matches, probabilities = result.best_links()
 print(matches.tolist())  # [1, 0]
 ```
 
-The first row in A matched the second row in B. The last B row was unused. For text fields, see [preprocessing](#prepare-model-inputs).
-
-### Get the larger examples
-
-The ONS examples below use files in the [repository](https://github.com/Fariznt/bblink/tree/main/examples). After installing bblink, run the following commands to get them. Running inside the examples directory keeps the source package from shadowing the installed wheel.
-
-```bash
-git clone https://github.com/Fariznt/bblink.git
-cd bblink/examples
-```
-
-### Link companies to establishments (example)
-
-The [base example](https://github.com/Fariznt/bblink/blob/main/examples/gov_orgs_ons.py) uses real organization names from the UK Office for National Statistics (ONS) with simulated spelling errors, company groups and employment reports. The goal is to match 240 rows from 107 companies in file A to their establishments among 1,200 records in file B. We know 200 links and hold back 40 to check the predictions.
-
-Run this block from the cloned `examples` directory.
-
-```python
-from bblink import link
-import gov_orgs_ons_model as ons
-
-# Load both files and prepare the comparisons the model will use.
-# Keep the 40 hidden answers (truth) out of link(). We'll check them afterward.
-data, groups, known, truth, names_a, names_b = ons.load_data()
-
-# Each iteration gives every A row a distinct partner in B and updates
-# the model's estimates of how closely matching records tend to agree.
-result = link(
-    loglik=ons.loglik,        # How well do the proposed matches explain a company's data?
-    log_prior=ons.log_prior,  # Which parameter values seem plausible before seeing any data?
-
-    # Six arrays for loglik() to use. For every A–B pair we have a name similarity
-    # score and a flag for near-exact agreement. For each file we also have
-    # employee totals and flags showing which states each record covers.
-    # These are our matching signals.
-    data=data,
-    n_a=len(names_a),         # 240 rows to match, one per establishment in A.
-    n_b=len(names_b),         # 1,200 possible partners in B.
-    theta0=ons.THETA0,        # Initial guesses for the model's 105 parameters.
-    n_iter=400,               # Repeat the matching and parameter updates 400 times.
-    burn_in=200,              # Skip the first 200 iterations when summarizing results.
-    groups=groups,            # Company ID for each A row, so we can compare company totals.
-    known_links=known,        # Fix 200 matches. Use -1 for rows whose partner is unknown.
-    within_group_swaps=True,  # Let two rows in the same company trade B partners.
-    seed=1,                   # Make the random choices reproducible.
-)
-
-matches, probabilities = result.best_links()  # Predict a partner for every A row.
-correct, mean_true = result.report(truth, names_a, names_b)  # Check the 40 hidden links.
-```
-
-Use **`best_links()`** to get predictions. It returns each row’s most frequent partner and the fraction of retained draws that chose it. You can use it even if you have no known matches.
-
-Use **`report()`** when you have answers to check those predictions against. Here, `truth` contains the answers for 40 rows and `-1` for the 200 already fixed during fitting. The base model recovered **39 of the 40** hidden links.
-
-See the [full ONS example](#full-ons-example) for the model and optimizations, or go to [Usage documentation](#usage-documentation) to work with your own data.
+The first row in A matched the second row in B. The last B row was unused. For text fields, see [preprocessing](#prepare-model-inputs). For a full multi-signal model on real organization names, see the [full ONS example](#full-ons-example), or go to [Usage documentation](#usage-documentation) to work with your own data.
 
 ## Architecture and key design decisions
 
@@ -187,7 +132,14 @@ Each **draw** is one sampled assignment of every row of A to a distinct row of B
 
 Here’s the [ONS model](https://github.com/Fariznt/bblink/blob/main/examples/gov_orgs_ons_all.py) from scratch, with candidate restriction, batch scoring and custom parameter updates to exercise most of the package's functionality. We run four chains on eight threads. The only file you need beyond the installed package to run this is the [example CSV](https://github.com/Fariznt/bblink/blob/main/examples/data/gov_orgs_ons.csv).
 
-Run the blocks in order from the cloned `examples` directory. For a smaller starting point, skip to [Write a likelihood and a prior](#write-a-likelihood-and-a-prior).
+Clone the repository and run the blocks in order from `examples` (running inside `examples` keeps the source package from shadowing the installed wheel):
+
+```bash
+git clone https://github.com/Fariznt/bblink.git
+cd bblink/examples
+```
+
+For a smaller starting point, skip to [Write a likelihood and a prior](#write-a-likelihood-and-a-prior).
 
 #### 1. Prepare the two files
 
@@ -437,7 +389,7 @@ matches, probabilities = result.best_links()
 correct, mean_true = result.report(truth, names_a, names_b)
 ```
 
-With this seed the four chains recovered **40 of 40** hidden matches. The example uses the same initial values and within-company swaps as the quickstart. The [benchmark](#performance-and-benchmarks) uses the prototype’s starting values and disables those swaps for comparison with R.
+With this seed the four chains recovered **40 of 40** hidden matches. The [benchmark](#performance-and-benchmarks) uses the prototype’s starting values and disables within-company swaps for comparison with R.
 
 ### Write a likelihood and a prior
 
