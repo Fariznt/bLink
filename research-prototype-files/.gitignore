@@ -1,0 +1,13 @@
+# Local R sessions and plots
+/.Rhistory
+/.RData
+/.Rproj.user/
+/Rplots.pdf
+/checkAlgo*Results*.png
+*.log
+
+# The reference tests use two saved simulations. Keep new runs local.
+/checkAlgo_runs/
+/checkAlgoMult_runs/run_*/
+!/checkAlgoMult_runs/run_010/
+!/checkAlgoMult_runs/run_011/

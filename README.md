@@ -137,7 +137,7 @@ Within-chain parallelism alone reduced runtime from **14.64 s to 3.17 s (4.62×)
 
 For both chain counts, the one-thread and eight-thread runs with the same seed produced byte-identical arrays of sampled links and parameters.
 
-See the [profiling summary](https://github.com/Fariznt/MultiSignalRL-R/blob/main/profiling/summary.md#full-ons-runs) for individual timings, run settings and sampling diagnostics. The [saved R runs](https://github.com/Fariznt/MultiSignalRL-R/tree/main/research-prototype-files/checkAlgoMult_runs) contain the model-specific R prototype’s earlier simulations and link recovery results.
+See the [profiling summary](https://github.com/Fariznt/MultiSignalRL-R/blob/main/profiling/summary.md#full-ons-runs) for individual timings, run settings and sampling diagnostics. The [R prototype guide](https://github.com/Fariznt/MultiSignalRL-R/tree/main/research-prototype-files) explains how to compare Python’s link recovery with the two [saved R runs](https://github.com/Fariznt/MultiSignalRL-R/tree/main/research-prototype-files/checkAlgoMult_runs).
 
 ## Limitations and future work
 
